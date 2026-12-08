@@ -40,6 +40,42 @@ Si `anticheat.json` no existía, después de esto contiene:
 
 El orden de las claves depende de la versión del plugin: las versiones viejas las guardan en orden alfabético y las nuevas en el orden en que se escribieron.
 
+## Sub-configuraciones
+
+Un objeto dentro de una configuración se abre como otra configuración con `cfg_GetNode`, y se usa con las mismas funciones:
+
+```pawn
+new Config:config = cfg_File("logger"), loggerName[32], level;
+
+for(new Logger:logger; logger < MAX_LOGGERS; logger++) {
+    if(!GetLoggerName(logger, loggerName)) continue;
+
+    cfg_GetNode(config, loggerName, s_LoggerData[logger][E_LOGGER_CONFIG]);
+    cfg_GetInt(s_LoggerData[logger][E_LOGGER_CONFIG], "level", level, _:LOG_INFO);
+    s_LoggerData[logger][E_LOGGER_LEVEL] = LogLevel:level;
+}
+```
+
+```json
+{
+  "anticheat": { "level": 3 },
+  "connections": { "level": 3 }
+}
+```
+
+```pawn
+bool:cfg_GetNode(Config:config, const field[], &Config:output, bool:createIfAbsent = true);
+```
+
+- Si el objeto no existe se crea vacío y se escribe en el archivo, salvo con `createIfAbsent = false` (retorna `false`).
+- Si `field` existe pero no es un objeto, retorna `false`. En los dos casos de error `output` queda en `INVALID_CONFIG`.
+- Pedir el mismo objeto dos veces retorna el mismo id. Se pueden anidar (`cfg_GetNode(sub, ...)`).
+- Escribir en una sub-configuración guarda el archivo entero.
+- `cfg_Reload` sobre una sub-configuración relee el archivo entero y actualiza todas las sub-configuraciones abiertas. Si un objeto desapareció del archivo, su sub-configuración queda vacía y los getters vuelven a escribir sus defaults.
+- `cfg_Close` sobre un archivo cierra también sus sub-configuraciones.
+- La clave tiene el mismo largo máximo que un nombre de archivo (`MAX_CONFIG_FILE_NAME`).
+- Las sub-configuraciones ocupan slots de `MAX_CONFIG_FILES`.
+
 ## Getters
 
 ```pawn
@@ -74,7 +110,8 @@ Los errores se imprimen en consola con el prefijo `[easyConfig]`.
 | `bool:cfg_HasField(Config:config, const field[])` | `true` si el campo existe, de cualquier tipo. |
 | `bool:cfg_SetInt/SetFloat/SetBool/SetString(config, field, value)` | Escriben el campo y guardan el archivo. |
 | `bool:cfg_IsValid(Config:config)` | |
-| `bool:cfg_GetName(Config:config, output[], size)` | Nombre con el que se abrió. |
+| `bool:cfg_GetName(Config:config, output[], size)` | Nombre del archivo, o clave del objeto en una sub-configuración. |
+| `Config:cfg_GetParent(Config:config)` | Configuración de la que salió una sub-configuración. `INVALID_CONFIG` si es un archivo. |
 
 ## Opciones
 
@@ -82,8 +119,8 @@ Se definen antes del include.
 
 | Define | Uso |
 |---|---|
-| `MAX_CONFIG_FILES` | Configuraciones abiertas a la vez. |
-| `MAX_CONFIG_FILE_NAME` | Largo máximo del nombre (incluye el EOS). |
+| `MAX_CONFIG_FILES` | Configuraciones abiertas a la vez, contando sub-configuraciones. |
+| `MAX_CONFIG_FILE_NAME` | Largo máximo del nombre de archivo o de la clave de una sub-configuración (incluye el EOS). |
 | `CFG_DIRECTORY` | Carpeta dentro de scriptfiles. `""` para usar scriptfiles directamente. |
 | `CFG_SCRIPTFILES_PATH` | Ruta de scriptfiles desde la raíz del servidor. El plugin `json` abre rutas desde la raíz y `fexist` desde scriptfiles, así que la librería necesita las dos. |
 

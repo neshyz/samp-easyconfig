@@ -4,6 +4,7 @@
     Archivos de configuracion JSON en scriptfiles, con valores por defecto.
     Si un campo no existe y se pasa un valor por defecto, ese valor se escribe en el archivo:
     la primera vez que corre el script el archivo se completa solo.
+    Un objeto dentro de una configuracion se puede abrir como otra configuracion (cfg_GetNode).
 
     Depende de: Southclaws/pawn-json (plugin json).
     Incluir despues de <a_samp> / <open.mp>.
@@ -22,11 +23,12 @@
 #endif
 
 
+// configuraciones abiertas a la vez, contando archivos y sub-configuraciones
 #if !defined MAX_CONFIG_FILES
-    #define MAX_CONFIG_FILES (100)
+    #define MAX_CONFIG_FILES (256)
 #endif
 
-// largo maximo del nombre de una configuracion (sin carpeta ni extension), contando el EOS
+// largo maximo del nombre de un archivo (sin carpeta ni extension) o de la clave de una sub-configuracion, contando el EOS
 #if !defined MAX_CONFIG_FILE_NAME
     #define MAX_CONFIG_FILE_NAME (32)
 #endif
@@ -42,6 +44,9 @@
 #endif
 
 #define CFG_EXTENSION ".json"
+
+// largo maximo del nombre completo de una sub-configuracion en los mensajes de error (archivo.clave.clave)
+#define CFG_MAX_FULL_NAME (128)
 
 #if !defined CFG_MAX_PATH
     #define CFG_MAX_PATH (128)
@@ -64,7 +69,8 @@
 static enum E_CONFIG_DATA {
     bool:E_CONFIG_VALID,
     Node:E_CONFIG_NODE,
-    E_CONFIG_NAME[MAX_CONFIG_FILE_NAME char]
+    Config:E_CONFIG_PARENT, // INVALID_CONFIG si es un archivo
+    E_CONFIG_NAME[MAX_CONFIG_FILE_NAME char] // nombre del archivo, o clave dentro del padre
 }
 
 static s_ConfigData[Config:MAX_CONFIG_FILES][E_CONFIG_DATA];
@@ -81,17 +87,29 @@ native cfg_JSON_SetString(Node:node, const key[], const value[]) = JSON_SetStrin
 // abre (o crea, si no existe) scriptfiles/CFG_DIRECTORY/<filename>.json. si ya estaba abierta retorna el mismo id.
 forward Config:cfg_File(const filename[]);
 
-// libera la configuracion de memoria. no guarda nada: los cambios ya se guardan al momento.
+/*
+    abre el objeto `field` de `config` como otra configuracion y deja su id en `output`.
+    si el objeto no existe se crea vacio (salvo createIfAbsent = false). si ya estaba abierto retorna el mismo id.
+    retorna false si `field` existe pero no es un objeto.
+*/
+forward bool:cfg_GetNode(Config:config, const field[], &Config:output, bool:createIfAbsent = true);
+
+// libera la configuracion de memoria, junto con sus sub-configuraciones. no guarda nada: los cambios ya se guardan al momento.
 forward bool:cfg_Close(Config:config);
 
-// vuelve a leer el archivo. si falla, la configuracion queda como estaba.
+// vuelve a leer el archivo (en una sub-configuracion, el archivo entero). si falla, todo queda como estaba.
 forward bool:cfg_Reload(Config:config);
 
-// escribe la configuracion en su archivo
+// escribe la configuracion en su archivo (una sub-configuracion se copia antes en sus padres)
 forward bool:cfg_Save(Config:config);
 
 forward bool:cfg_IsValid(Config:config);
+
+// nombre del archivo, o clave del objeto si es una sub-configuracion
 forward bool:cfg_GetName(Config:config, output[], const size = sizeof(output));
+
+// configuracion de la que se saco una sub-configuracion. INVALID_CONFIG si es un archivo.
+forward Config:cfg_GetParent(Config:config);
 
 // true si el campo existe en la configuracion (de cualquier tipo)
 forward bool:cfg_HasField(Config:config, const field[]);
@@ -129,12 +147,13 @@ static stock cfg_FormatPath(const name[], output[], const size = sizeof(output),
     }
 }
 
-static stock Config:cfg_FindByName(const name[])
+// busca una configuracion abierta por nombre. con parent = INVALID_CONFIG busca archivos.
+static stock Config:cfg_FindByName(const name[], Config:parent)
 {
     new current[MAX_CONFIG_FILE_NAME];
 
     for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
-        if(!s_ConfigData[i][E_CONFIG_VALID]) {
+        if(!s_ConfigData[i][E_CONFIG_VALID] || s_ConfigData[i][E_CONFIG_PARENT] != parent) {
             continue;
         }
 
@@ -188,11 +207,76 @@ static stock bool:cfg_LoadNode(const name[], &Node:node, &bool:created)
     return true;
 }
 
+static stock Config:cfg_GetRoot(Config:config)
+{
+    while(s_ConfigData[config][E_CONFIG_PARENT] != INVALID_CONFIG) {
+        config = s_ConfigData[config][E_CONFIG_PARENT];
+    }
+    return config;
+}
+
+// nombre para mensajes: "archivo" o "archivo.clave.clave"
+static stock cfg_GetFullName(Config:config, output[], const size = sizeof(output))
+{
+    new Config:parent = s_ConfigData[config][E_CONFIG_PARENT], name[MAX_CONFIG_FILE_NAME];
+
+    if(parent != INVALID_CONFIG) {
+        cfg_GetFullName(parent, output, size);
+        strcat(output, ".", size);
+    } else {
+        output[0] = EOS;
+    }
+
+    strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
+    strcat(output, name, size);
+}
+
+// copia el objeto `field` de `parent` en un nodo nuevo. 0 = ok, 1 = no existe, 2 = no es un objeto.
+static stock cfg_ExtractObject(Config:parent, const field[], &Node:node)
+{
+    if(JSON_GetObject(s_ConfigData[parent][E_CONFIG_NODE], field, node) != 0) {
+        return 1;
+    }
+
+    if(JSON_NodeType(node) != JSON_NODE_OBJECT) {
+        JSON_Cleanup(node);
+        return 2;
+    }
+
+    // igual que en cfg_LoadNode: el nodo vive mientras la configuracion este abierta
+    JSON_ToggleGC(node, false);
+    return 0;
+}
+
+// despues de un reload: vuelve a sacar del padre los nodos de las sub-configuraciones abiertas
+static stock cfg_RefreshChildren(Config:parent)
+{
+    new name[MAX_CONFIG_FILE_NAME], Node:node;
+
+    for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
+        if(!s_ConfigData[i][E_CONFIG_VALID] || s_ConfigData[i][E_CONFIG_PARENT] != parent) {
+            continue;
+        }
+
+        // si el objeto ya no esta en el archivo queda vacio: los getters vuelven a escribir sus defaults
+        strunpack(name, s_ConfigData[i][E_CONFIG_NAME]);
+        if(cfg_ExtractObject(parent, name, node) != 0) {
+            node = JSON_Object();
+            JSON_ToggleGC(node, false);
+        }
+
+        JSON_Cleanup(s_ConfigData[i][E_CONFIG_NODE]);
+        s_ConfigData[i][E_CONFIG_NODE] = node;
+
+        cfg_RefreshChildren(i);
+    }
+}
+
 // llamada cuando un JSON_Get* falla. retorna true si hay que escribir el default en el archivo.
 static stock bool:cfg_HandleGetError(Config:config, const field[], error, bool:hasDefault, const type[])
 {
-    new name[MAX_CONFIG_FILE_NAME];
-    strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
+    new name[CFG_MAX_FULL_NAME];
+    cfg_GetFullName(config, name);
 
     if(error == CFG_JSON_ERR_WRONG_TYPE) {
         printf("[easyConfig] %s: el campo \"%s\" no es de tipo %s%s", name, field, type, hasDefault ? (", se usa el valor por defecto") : (""));
@@ -219,7 +303,7 @@ stock Config:cfg_File(const filename[])
         return INVALID_CONFIG;
     }
 
-    new Config:config = cfg_FindByName(filename);
+    new Config:config = cfg_FindByName(filename, INVALID_CONFIG);
     if(config != INVALID_CONFIG) {
         return config;
     }
@@ -237,6 +321,7 @@ stock Config:cfg_File(const filename[])
 
     s_ConfigData[config][E_CONFIG_VALID] = true;
     s_ConfigData[config][E_CONFIG_NODE] = node;
+    s_ConfigData[config][E_CONFIG_PARENT] = INVALID_CONFIG;
     strpack(s_ConfigData[config][E_CONFIG_NAME], filename, MAX_CONFIG_FILE_NAME char);
 
     // se crea el archivo ya, asi un error de carpeta se ve al abrir y no en el primer default
@@ -246,14 +331,82 @@ stock Config:cfg_File(const filename[])
     return config;
 }
 
+stock bool:cfg_GetNode(Config:config, const field[], &Config:output, bool:createIfAbsent = true)
+{
+    output = INVALID_CONFIG;
+
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    new name[CFG_MAX_FULL_NAME], len = strlen(field);
+    if(len == 0 || len >= MAX_CONFIG_FILE_NAME) {
+        cfg_GetFullName(config, name);
+        printf("[easyConfig] %s: clave invalida \"%s\" (largo maximo: %d)", name, field, MAX_CONFIG_FILE_NAME - 1);
+        return false;
+    }
+
+    new Config:child = cfg_FindByName(field, config);
+    if(child != INVALID_CONFIG) {
+        output = child;
+        return true;
+    }
+
+    child = cfg_FindFreeSlot();
+    if(child == INVALID_CONFIG) {
+        cfg_GetFullName(config, name);
+        printf("[easyConfig] %s: no se pudo abrir \"%s\": se alcanzo MAX_CONFIG_FILES", name, field);
+        return false;
+    }
+
+    new Node:node, bool:created = false;
+    switch(cfg_ExtractObject(config, field, node)) {
+        case 1: {
+            if(!createIfAbsent) {
+                return false;
+            }
+
+            node = JSON_Object();
+            JSON_ToggleGC(node, false);
+            created = true;
+        }
+        case 2: {
+            cfg_GetFullName(config, name);
+            printf("[easyConfig] %s: el campo \"%s\" no es un objeto", name, field);
+            return false;
+        }
+    }
+
+    s_ConfigData[child][E_CONFIG_VALID] = true;
+    s_ConfigData[child][E_CONFIG_NODE] = node;
+    s_ConfigData[child][E_CONFIG_PARENT] = config;
+    strpack(s_ConfigData[child][E_CONFIG_NAME], field, MAX_CONFIG_FILE_NAME char);
+
+    // el objeto vacio se escribe ya, igual que un archivo nuevo en cfg_File
+    if(created) {
+        cfg_Save(child);
+    }
+
+    output = child;
+    return true;
+}
+
 stock bool:cfg_Close(Config:config)
 {
     if(!cfg_IsValid(config)) {
         return false;
     }
 
+    // una sub-configuracion sin su padre no tendria donde guardarse
+    for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
+        if(s_ConfigData[i][E_CONFIG_VALID] && s_ConfigData[i][E_CONFIG_PARENT] == config) {
+            cfg_Close(i);
+        }
+    }
+
     JSON_Cleanup(s_ConfigData[config][E_CONFIG_NODE]);
     s_ConfigData[config][E_CONFIG_NODE] = Node:0;
+    s_ConfigData[config][E_CONFIG_PARENT] = INVALID_CONFIG;
     s_ConfigData[config][E_CONFIG_NAME][0] = EOS;
     s_ConfigData[config][E_CONFIG_VALID] = false;
     return true;
@@ -265,6 +418,8 @@ stock bool:cfg_Reload(Config:config)
         return false;
     }
 
+    config = cfg_GetRoot(config);
+
     new name[MAX_CONFIG_FILE_NAME], Node:node, bool:created;
     strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
 
@@ -274,6 +429,7 @@ stock bool:cfg_Reload(Config:config)
 
     JSON_Cleanup(s_ConfigData[config][E_CONFIG_NODE]);
     s_ConfigData[config][E_CONFIG_NODE] = node;
+    cfg_RefreshChildren(config);
 
     if(created) {
         cfg_Save(config);
@@ -288,6 +444,17 @@ stock bool:cfg_Save(Config:config)
     }
 
     new name[MAX_CONFIG_FILE_NAME], path[CFG_MAX_PATH];
+
+    // cada sub-configuracion tiene su propia copia del objeto: se copia en el padre hasta llegar al archivo.
+    // JSON_SetObject no consume el nodo porque tiene el GC desactivado.
+    while(s_ConfigData[config][E_CONFIG_PARENT] != INVALID_CONFIG) {
+        new Config:parent = s_ConfigData[config][E_CONFIG_PARENT];
+
+        strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
+        JSON_SetObject(s_ConfigData[parent][E_CONFIG_NODE], name, s_ConfigData[config][E_CONFIG_NODE]);
+        config = parent;
+    }
+
     strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
     cfg_FormatPath(name, path);
 
@@ -311,6 +478,14 @@ stock bool:cfg_GetName(Config:config, output[], const size = sizeof(output))
 
     strunpack(output, s_ConfigData[config][E_CONFIG_NAME], size);
     return true;
+}
+
+stock Config:cfg_GetParent(Config:config)
+{
+    if(!cfg_IsValid(config)) {
+        return INVALID_CONFIG;
+    }
+    return s_ConfigData[config][E_CONFIG_PARENT];
 }
 
 stock bool:cfg_HasField(Config:config, const field[])

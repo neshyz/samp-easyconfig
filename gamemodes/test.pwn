@@ -19,6 +19,75 @@ stock Check(bool:ok, line)
 
 main() {}
 
+#define NODES_FILE "easyconfig_test_nodes"
+
+// sub-configuraciones (cfg_GetNode)
+TestNodes()
+{
+    fremove("config/" NODES_FILE ".json");
+
+    new Config:root = cfg_File(NODES_FILE), Config:ac, Config:ps, Config:x, i, bool:b, s[32];
+
+    // objeto ausente: se crea vacio y se escribe
+    Check(cfg_GetNode(root, "anticheat", ac) && cfg_IsValid(ac), __line);
+    Check(cfg_HasField(root, "anticheat"), __line);
+    Check(cfg_GetParent(ac) == root && cfg_GetParent(root) == INVALID_CONFIG, __line);
+    Check(cfg_GetName(ac, s) && !strcmp(s, "anticheat"), __line);
+    Check(cfg_GetNode(root, "anticheat", x) && x == ac, __line); // mismo objeto, mismo id
+
+    // defaults dentro de la sub-configuracion, y una sub-configuracion anidada
+    Check(cfg_GetInt(ac, "maxdist", i, 10) && i == 10, __line);
+    Check(cfg_GetNode(ac, "psync", ps), __line);
+    Check(cfg_GetBool(ps, "enabled", b, true) && b, __line);
+
+    // como en un logger: varias sub-configuraciones hermanas en un loop
+    new const names[][] = {"connections", "commands", "anticheat_log"};
+    new Config:children[sizeof(names)];
+    for(new n; n < sizeof(names); n++) {
+        Check(cfg_GetNode(root, names[n], children[n]), __line);
+        Check(cfg_GetInt(children[n], "level", i, n) && i == n, __line);
+    }
+    cfg_SetString(children[0], "prefix", "[con]");
+
+    // errores
+    cfg_SetInt(root, "numero", 5);
+    Check(!cfg_GetNode(root, "numero", x) && x == INVALID_CONFIG, __line); // no es un objeto
+    Check(!cfg_GetNode(root, "no_existe", x, false) && !cfg_HasField(root, "no_existe"), __line);
+    Check(!cfg_GetNode(root, "", x), __line);
+    Check(!cfg_GetNode(INVALID_CONFIG, "anticheat", x), __line);
+
+    // cerrar el archivo cierra sus sub-configuraciones
+    Check(cfg_Close(root), __line);
+    Check(!cfg_IsValid(ac) && !cfg_IsValid(ps) && !cfg_IsValid(children[2]), __line);
+
+    // todo llego al archivo, incluidas las escrituras de hermanas y anidadas
+    root = cfg_File(NODES_FILE);
+    Check(cfg_GetNode(root, "anticheat", ac) && cfg_GetInt(ac, "maxdist", i) && i == 10, __line);
+    Check(cfg_GetNode(ac, "psync", ps) && cfg_GetBool(ps, "enabled", b) && b, __line);
+    Check(cfg_GetNode(root, "commands", x) && cfg_GetInt(x, "level", i) && i == 1, __line);
+    Check(cfg_GetNode(root, "connections", x) && cfg_GetString(x, "prefix", s) && !strcmp(s, "[con]"), __line);
+    Check(cfg_GetInt(root, "numero", i) && i == 5, __line);
+
+    // reload desde una sub-configuracion: se relee el archivo entero y se actualizan las sub-configuraciones
+    new File:handle = fopen("config/" NODES_FILE ".json", io_write);
+    fwrite(handle, "{\"anticheat\": {\"maxdist\": 77}}");
+    fclose(handle);
+    Check(cfg_Reload(ps), __line);
+    Check(cfg_IsValid(ac) && cfg_IsValid(ps), __line);
+    Check(cfg_GetInt(ac, "maxdist", i) && i == 77, __line);
+    Check(!cfg_HasField(ps, "enabled"), __line); // "psync" ya no esta: queda vacio
+    Check(!cfg_HasField(root, "numero"), __line);
+    Check(cfg_GetBool(ps, "enabled", b, false) && !b, __line); // el default se vuelve a escribir
+
+    cfg_Close(root);
+    root = cfg_File(NODES_FILE);
+    Check(cfg_GetNode(root, "anticheat", ac) && cfg_GetNode(ac, "psync", ps) && cfg_GetBool(ps, "enabled", b) && !b, __line);
+    Check(cfg_GetInt(ac, "maxdist", i) && i == 77, __line);
+
+    cfg_Close(root);
+    fremove("config/" NODES_FILE ".json");
+}
+
 public OnGameModeInit()
 {
     fremove("config/" TEST_FILE ".json");
@@ -94,6 +163,11 @@ public OnGameModeInit()
     Check(cfg_File(TEST_FILE) == INVALID_CONFIG, __line);
 
     fremove("config/" TEST_FILE ".json");
+
+    TestNodes();
+
+    // con todo cerrado no tiene que quedar ningun nodo vivo en pawn-json
+    Check(JSON_CountNodes() == 0, __line);
 
     printf("[test] easyconfig: %d ok, %d fallidas", s_Passed, s_Failed);
     SendRconCommand("exit");
