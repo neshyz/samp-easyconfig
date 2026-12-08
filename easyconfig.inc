@@ -1,0 +1,467 @@
+/*
+    easyConfig
+
+    Archivos de configuracion JSON en scriptfiles, con valores por defecto.
+    Si un campo no existe y se pasa un valor por defecto, ese valor se escribe en el archivo:
+    la primera vez que corre el script el archivo se completa solo.
+
+    Depende de: Southclaws/pawn-json (plugin json).
+    Incluir despues de <a_samp> / <open.mp>.
+*/
+
+#if defined _easyconfig_included
+    #endinput
+#endif
+#define _easyconfig_included
+
+#if !defined _json_included
+    #tryinclude <json>
+    #if !defined _json_included
+        #error "easyconfig needs southclaws json.inc"
+    #endif
+#endif
+
+
+#if !defined MAX_CONFIG_FILES
+    #define MAX_CONFIG_FILES (100)
+#endif
+
+// largo maximo del nombre de una configuracion (sin carpeta ni extension), contando el EOS
+#if !defined MAX_CONFIG_FILE_NAME
+    #define MAX_CONFIG_FILE_NAME (32)
+#endif
+
+// ruta de scriptfiles desde la raiz del servidor. el plugin json abre rutas desde ahi, fexist desde scriptfiles.
+#if !defined CFG_SCRIPTFILES_PATH
+    #define CFG_SCRIPTFILES_PATH "scriptfiles/"
+#endif
+
+// carpeta dentro de scriptfiles donde viven las configuraciones. tiene que existir: el plugin no crea carpetas.
+#if !defined CFG_DIRECTORY
+    #define CFG_DIRECTORY "config/"
+#endif
+
+#define CFG_EXTENSION ".json"
+
+#if !defined CFG_MAX_PATH
+    #define CFG_MAX_PATH (128)
+#endif
+
+#define INVALID_CONFIG (Config:-1)
+
+// valores por defecto de los parametros `defaultIfAbsent`: indican que no se paso un valor por defecto
+#define CFG_NO_DEFAULT          (cellmin)
+#define CFG_NO_DEFAULT_FLOAT    (Float:0x7FFFFFFF) // NaN
+#define CFG_NO_DEFAULT_BOOL     (bool:cellmin)
+#define CFG_NO_DEFAULT_STRING   "\1;"
+
+
+// codigos de error de JSON_Get* (pawn-json)
+#define CFG_JSON_ERR_MISSING    (2)
+#define CFG_JSON_ERR_WRONG_TYPE (3)
+
+
+static enum E_CONFIG_DATA {
+    bool:E_CONFIG_VALID,
+    Node:E_CONFIG_NODE,
+    E_CONFIG_NAME[MAX_CONFIG_FILE_NAME char]
+}
+
+static s_ConfigData[Config:MAX_CONFIG_FILES][E_CONFIG_DATA];
+
+
+// JSON_SetString recibe el valor como no-const; este alias permite pasarle strings const sin copiarlos
+native cfg_JSON_SetString(Node:node, const key[], const value[]) = JSON_SetString;
+
+
+/*
+    API
+*/
+
+// abre (o crea, si no existe) scriptfiles/CFG_DIRECTORY/<filename>.json. si ya estaba abierta retorna el mismo id.
+forward Config:cfg_File(const filename[]);
+
+// libera la configuracion de memoria. no guarda nada: los cambios ya se guardan al momento.
+forward bool:cfg_Close(Config:config);
+
+// vuelve a leer el archivo. si falla, la configuracion queda como estaba.
+forward bool:cfg_Reload(Config:config);
+
+// escribe la configuracion en su archivo
+forward bool:cfg_Save(Config:config);
+
+forward bool:cfg_IsValid(Config:config);
+forward bool:cfg_GetName(Config:config, output[], const size = sizeof(output));
+
+// true si el campo existe en la configuracion (de cualquier tipo)
+forward bool:cfg_HasField(Config:config, const field[]);
+
+/*
+    Getters. Todos funcionan igual:
+    - el campo existe con el tipo correcto: se copia en `output` y retorna true.
+    - el campo no existe y hay `defaultIfAbsent`: `output` toma el default, se escribe en el archivo y retorna true.
+    - el campo no existe y no hay default: retorna false y `output` no cambia.
+    - el campo es de otro tipo, o la configuracion es invalida: retorna false y, si hay default, `output` lo toma
+      (el archivo no se toca).
+*/
+forward bool:cfg_GetInt(Config:config, const field[], &output, defaultIfAbsent = CFG_NO_DEFAULT);
+forward bool:cfg_GetFloat(Config:config, const field[], &Float:output, Float:defaultIfAbsent = CFG_NO_DEFAULT_FLOAT);
+forward bool:cfg_GetBool(Config:config, const field[], &bool:output, bool:defaultIfAbsent = CFG_NO_DEFAULT_BOOL);
+forward bool:cfg_GetString(Config:config, const field[], output[], const defaultIfAbsent[] = CFG_NO_DEFAULT_STRING, const size = sizeof(output));
+
+// setters: escriben el campo (lo crean o lo pisan) y guardan el archivo
+forward bool:cfg_SetInt(Config:config, const field[], value);
+forward bool:cfg_SetFloat(Config:config, const field[], Float:value);
+forward bool:cfg_SetBool(Config:config, const field[], bool:value);
+forward bool:cfg_SetString(Config:config, const field[], const value[]);
+
+
+/*
+    Internas
+*/
+
+static stock cfg_FormatPath(const name[], output[], const size = sizeof(output), bool:fromServerRoot = true)
+{
+    if(fromServerRoot) {
+        format(output, size, CFG_SCRIPTFILES_PATH CFG_DIRECTORY "%s" CFG_EXTENSION, name);
+    } else {
+        format(output, size, CFG_DIRECTORY "%s" CFG_EXTENSION, name);
+    }
+}
+
+static stock Config:cfg_FindByName(const name[])
+{
+    new current[MAX_CONFIG_FILE_NAME];
+
+    for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
+        if(!s_ConfigData[i][E_CONFIG_VALID]) {
+            continue;
+        }
+
+        strunpack(current, s_ConfigData[i][E_CONFIG_NAME]);
+        if(!strcmp(current, name)) {
+            return i;
+        }
+    }
+    return INVALID_CONFIG;
+}
+
+static stock Config:cfg_FindFreeSlot()
+{
+    for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
+        if(!s_ConfigData[i][E_CONFIG_VALID]) {
+            return i;
+        }
+    }
+    return INVALID_CONFIG;
+}
+
+// lee el archivo en un nodo nuevo (o crea un objeto vacio si el archivo no existe). `created` indica lo segundo.
+static stock bool:cfg_LoadNode(const name[], &Node:node, &bool:created)
+{
+    new path[CFG_MAX_PATH];
+    created = false;
+
+    cfg_FormatPath(name, path, .fromServerRoot = false);
+    if(!fexist(path)) {
+        node = JSON_Object();
+        created = true;
+    }
+    else {
+        cfg_FormatPath(name, path);
+
+        new error = JSON_ParseFile(path, node);
+        if(error != 0) {
+            printf("[easyConfig] no se pudo leer \"%s\" (error %d: %s)", path, error, (error == 3) ? ("JSON invalido") : ("no se pudo abrir"));
+            return false;
+        }
+
+        if(JSON_NodeType(node) != JSON_NODE_OBJECT) {
+            printf("[easyConfig] \"%s\" tiene que ser un objeto JSON ({ ... })", path);
+            JSON_Cleanup(node);
+            return false;
+        }
+    }
+
+    // el nodo vive mientras la configuracion este abierta: sin esto el GC de pawn-json lo borra al salir de scope
+    JSON_ToggleGC(node, false);
+    return true;
+}
+
+// llamada cuando un JSON_Get* falla. retorna true si hay que escribir el default en el archivo.
+static stock bool:cfg_HandleGetError(Config:config, const field[], error, bool:hasDefault, const type[])
+{
+    new name[MAX_CONFIG_FILE_NAME];
+    strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
+
+    if(error == CFG_JSON_ERR_WRONG_TYPE) {
+        printf("[easyConfig] %s: el campo \"%s\" no es de tipo %s%s", name, field, type, hasDefault ? (", se usa el valor por defecto") : (""));
+        return false;
+    }
+
+    if(!hasDefault) {
+        printf("[easyConfig] %s: falta el campo \"%s\" (%s) y no tiene valor por defecto", name, field, type);
+        return false;
+    }
+    return true;
+}
+
+
+/*
+    Implementacion
+*/
+
+stock Config:cfg_File(const filename[])
+{
+    new len = strlen(filename);
+    if(len == 0 || len >= MAX_CONFIG_FILE_NAME) {
+        printf("[easyConfig] nombre invalido: \"%s\" (largo maximo: %d)", filename, MAX_CONFIG_FILE_NAME - 1);
+        return INVALID_CONFIG;
+    }
+
+    new Config:config = cfg_FindByName(filename);
+    if(config != INVALID_CONFIG) {
+        return config;
+    }
+
+    config = cfg_FindFreeSlot();
+    if(config == INVALID_CONFIG) {
+        printf("[easyConfig] no se pudo abrir \"%s\": se alcanzo MAX_CONFIG_FILES", filename);
+        return INVALID_CONFIG;
+    }
+
+    new Node:node, bool:created;
+    if(!cfg_LoadNode(filename, node, created)) {
+        return INVALID_CONFIG;
+    }
+
+    s_ConfigData[config][E_CONFIG_VALID] = true;
+    s_ConfigData[config][E_CONFIG_NODE] = node;
+    strpack(s_ConfigData[config][E_CONFIG_NAME], filename, MAX_CONFIG_FILE_NAME char);
+
+    // se crea el archivo ya, asi un error de carpeta se ve al abrir y no en el primer default
+    if(created) {
+        cfg_Save(config);
+    }
+    return config;
+}
+
+stock bool:cfg_Close(Config:config)
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    JSON_Cleanup(s_ConfigData[config][E_CONFIG_NODE]);
+    s_ConfigData[config][E_CONFIG_NODE] = Node:0;
+    s_ConfigData[config][E_CONFIG_NAME][0] = EOS;
+    s_ConfigData[config][E_CONFIG_VALID] = false;
+    return true;
+}
+
+stock bool:cfg_Reload(Config:config)
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    new name[MAX_CONFIG_FILE_NAME], Node:node, bool:created;
+    strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
+
+    if(!cfg_LoadNode(name, node, created)) {
+        return false;
+    }
+
+    JSON_Cleanup(s_ConfigData[config][E_CONFIG_NODE]);
+    s_ConfigData[config][E_CONFIG_NODE] = node;
+
+    if(created) {
+        cfg_Save(config);
+    }
+    return true;
+}
+
+stock bool:cfg_Save(Config:config)
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    new name[MAX_CONFIG_FILE_NAME], path[CFG_MAX_PATH];
+    strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
+    cfg_FormatPath(name, path);
+
+    if(JSON_SaveFile(path, s_ConfigData[config][E_CONFIG_NODE], true) != 0) {
+        printf("[easyConfig] no se pudo guardar \"%s\" (existe la carpeta \"" CFG_SCRIPTFILES_PATH CFG_DIRECTORY "\"?)", path);
+        return false;
+    }
+    return true;
+}
+
+stock bool:cfg_IsValid(Config:config)
+{
+    return (Config:0 <= config < Config:MAX_CONFIG_FILES) && s_ConfigData[config][E_CONFIG_VALID];
+}
+
+stock bool:cfg_GetName(Config:config, output[], const size = sizeof(output))
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    strunpack(output, s_ConfigData[config][E_CONFIG_NAME], size);
+    return true;
+}
+
+stock bool:cfg_HasField(Config:config, const field[])
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    // JSON_GetType no sirve: retorna 0 (JSON_NODE_NUMBER) tambien cuando el campo no existe
+    new Node:value;
+    if(JSON_GetObject(s_ConfigData[config][E_CONFIG_NODE], field, value) != 0) {
+        return false;
+    }
+
+    JSON_Cleanup(value);
+    return true;
+}
+
+
+stock bool:cfg_GetInt(Config:config, const field[], &output, defaultIfAbsent = CFG_NO_DEFAULT)
+{
+    new bool:hasDefault = (defaultIfAbsent != CFG_NO_DEFAULT);
+
+    if(!cfg_IsValid(config)) {
+        if(hasDefault) output = defaultIfAbsent;
+        return false;
+    }
+
+    new error = JSON_GetInt(s_ConfigData[config][E_CONFIG_NODE], field, output);
+    if(error == 0) {
+        return true;
+    }
+
+    if(hasDefault) output = defaultIfAbsent;
+    if(!cfg_HandleGetError(config, field, error, hasDefault, "int")) {
+        return false;
+    }
+
+    JSON_SetInt(s_ConfigData[config][E_CONFIG_NODE], field, defaultIfAbsent);
+    cfg_Save(config);
+    return true;
+}
+
+stock bool:cfg_GetFloat(Config:config, const field[], &Float:output, Float:defaultIfAbsent = CFG_NO_DEFAULT_FLOAT)
+{
+    // se comparan los bits: NaN nunca es igual a si mismo como float
+    new bool:hasDefault = (_:defaultIfAbsent != _:CFG_NO_DEFAULT_FLOAT);
+
+    if(!cfg_IsValid(config)) {
+        if(hasDefault) output = defaultIfAbsent;
+        return false;
+    }
+
+    new error = JSON_GetFloat(s_ConfigData[config][E_CONFIG_NODE], field, output);
+    if(error == 0) {
+        return true;
+    }
+
+    if(hasDefault) output = defaultIfAbsent;
+    if(!cfg_HandleGetError(config, field, error, hasDefault, "float")) {
+        return false;
+    }
+
+    JSON_SetFloat(s_ConfigData[config][E_CONFIG_NODE], field, defaultIfAbsent);
+    cfg_Save(config);
+    return true;
+}
+
+stock bool:cfg_GetBool(Config:config, const field[], &bool:output, bool:defaultIfAbsent = CFG_NO_DEFAULT_BOOL)
+{
+    new bool:hasDefault = (_:defaultIfAbsent != _:CFG_NO_DEFAULT_BOOL);
+
+    if(!cfg_IsValid(config)) {
+        if(hasDefault) output = defaultIfAbsent;
+        return false;
+    }
+
+    new error = JSON_GetBool(s_ConfigData[config][E_CONFIG_NODE], field, output);
+    if(error == 0) {
+        return true;
+    }
+
+    if(hasDefault) output = defaultIfAbsent;
+    if(!cfg_HandleGetError(config, field, error, hasDefault, "bool")) {
+        return false;
+    }
+
+    JSON_SetBool(s_ConfigData[config][E_CONFIG_NODE], field, defaultIfAbsent);
+    cfg_Save(config);
+    return true;
+}
+
+stock bool:cfg_GetString(Config:config, const field[], output[], const defaultIfAbsent[] = CFG_NO_DEFAULT_STRING, const size = sizeof(output))
+{
+    new bool:hasDefault = !(defaultIfAbsent[0] == '\1' && defaultIfAbsent[1] == EOS);
+
+    if(!cfg_IsValid(config)) {
+        if(hasDefault) {
+            output[0] = EOS;
+            strcat(output, defaultIfAbsent, size);
+        }
+        return false;
+    }
+
+    new error = JSON_GetString(s_ConfigData[config][E_CONFIG_NODE], field, output, size);
+    if(error == 0) {
+        return true;
+    }
+
+    if(hasDefault) {
+        output[0] = EOS;
+        strcat(output, defaultIfAbsent, size);
+    }
+    if(!cfg_HandleGetError(config, field, error, hasDefault, "string")) {
+        return false;
+    }
+
+    cfg_JSON_SetString(s_ConfigData[config][E_CONFIG_NODE], field, defaultIfAbsent);
+    cfg_Save(config);
+    return true;
+}
+
+
+stock bool:cfg_SetInt(Config:config, const field[], value)
+{
+    if(!cfg_IsValid(config) || JSON_SetInt(s_ConfigData[config][E_CONFIG_NODE], field, value) != 0) {
+        return false;
+    }
+    return cfg_Save(config);
+}
+
+stock bool:cfg_SetFloat(Config:config, const field[], Float:value)
+{
+    if(!cfg_IsValid(config) || JSON_SetFloat(s_ConfigData[config][E_CONFIG_NODE], field, value) != 0) {
+        return false;
+    }
+    return cfg_Save(config);
+}
+
+stock bool:cfg_SetBool(Config:config, const field[], bool:value)
+{
+    if(!cfg_IsValid(config) || JSON_SetBool(s_ConfigData[config][E_CONFIG_NODE], field, value) != 0) {
+        return false;
+    }
+    return cfg_Save(config);
+}
+
+stock bool:cfg_SetString(Config:config, const field[], const value[])
+{
+    if(!cfg_IsValid(config) || cfg_JSON_SetString(s_ConfigData[config][E_CONFIG_NODE], field, value) != 0) {
+        return false;
+    }
+    return cfg_Save(config);
+}

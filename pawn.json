@@ -1,0 +1,11 @@
+{
+	"user": "neshygames",
+	"repo": "easyconfig",
+	"entry": "gamemodes/test.pwn",
+	"output": "gamemodes/test.amx",
+	"include_path": ".",
+	"dependencies": [
+		"pawn-lang/samp-stdlib",
+		"Southclaws/pawn-json"
+	]
+}
