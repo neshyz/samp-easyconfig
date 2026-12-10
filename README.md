@@ -131,4 +131,42 @@ Se definen antes del include.
 
 ## Pruebas
 
-`gamemodes/test.pwn` prueba toda la API. Compilar desde `gamemodes/` y correr con el plugin `json` y la carpeta `scriptfiles/config/` creada; imprime `[test] easyconfig: N ok, 0 fallidas`.
+`gamemodes/test.pwn` prueba toda la API al iniciar e imprime `[test] easyconfig: N ok, 0 fallidas`. Después el servidor queda abierto para probar a mano con comandos RCON.
+
+Necesita:
+
+- Los plugins `json` y `sscanf` (2.8.3, el de NeshyRP).
+- La carpeta `scriptfiles/config/`.
+- El filterscript `filterscripts/rcon_fix`: SA-MP 0.3.7 no llama `OnRconCommand` en el gamemode si ningún filterscript lo define.
+
+```
+plugins json sscanf
+filterscripts rcon_fix
+gamemode0 test
+```
+
+Compilar el gamemode desde `gamemodes/` y el filterscript desde `filterscripts/`. Con `TEST_EXIT=1` en la línea del compilador, el servidor se cierra al terminar las pruebas.
+
+### Comandos
+
+Se escriben en la consola del servidor. Una ruta es `archivo` o `archivo.clave.clave` para sub-configuraciones; el tipo es `int`, `float`, `bool` o `string`.
+
+| Comando | Uso |
+|---|---|
+| `cfg_help` | Lista los comandos. |
+| `cfg_list` | Configuraciones abiertas, con su id. |
+| `cfg_cat <archivo>` | Muestra el `.json`. |
+| `cfg_get <ruta> <tipo> <campo>` | Lee un campo. |
+| `cfg_set <ruta> <tipo> <campo> <valor>` | Escribe un campo. Crea el archivo y los objetos que falten. Un `string` puede tener espacios. |
+| `cfg_has <ruta> <campo>` | Indica si el campo existe. |
+| `cfg_reload <ruta>` | Relee el archivo. |
+| `cfg_close <ruta>` | Cierra la configuración y sus sub-configuraciones. |
+| `cfg_test` | Vuelve a correr las pruebas. |
+
+Solo `cfg_set` crea cosas; el resto falla si el archivo o el objeto no existe.
+
+```
+cfg_set anticheat.psync float maxdist 50.5
+cfg_get anticheat.psync float maxdist
+cfg_cat anticheat
+```

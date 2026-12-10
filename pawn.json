@@ -6,6 +6,7 @@
 	"include_path": ".",
 	"dependencies": [
 		"pawn-lang/samp-stdlib",
-		"Southclaws/pawn-json"
+		"Southclaws/pawn-json",
+		"Y-Less/sscanf:2.8.3"
 	]
 }
