@@ -112,6 +112,21 @@ Los errores se imprimen en consola con el prefijo `[easyConfig]`.
 | `bool:cfg_IsValid(Config:config)` | |
 | `bool:cfg_GetName(Config:config, output[], size)` | Nombre del archivo, o clave del objeto en una sub-configuración. |
 | `Config:cfg_GetParent(Config:config)` | Configuración de la que salió una sub-configuración. `INVALID_CONFIG` si es un archivo. |
+| `cfg_GetFieldCount(Config:config)` | Cantidad de campos. |
+| `bool:cfg_GetFieldName(Config:config, index, output[], size)` | Nombre del campo en la posición `index` (de `0` a `cfg_GetFieldCount - 1`). |
+| `CFG_TYPE:cfg_GetFieldType(Config:config, const field[])` | Tipo de un campo: `CFG_TYPE_INT`, `CFG_TYPE_FLOAT`, `CFG_TYPE_BOOL`, `CFG_TYPE_STRING`, `CFG_TYPE_OBJECT`, `CFG_TYPE_ARRAY`, `CFG_TYPE_NULL`, o `CFG_TYPE_NONE` si no existe. Un número es `CFG_TYPE_INT` solo si en el archivo no tiene decimales (`7.0` es float). |
+
+Para recorrer los campos de una configuración:
+
+```pawn
+new field[64];
+for(new i, count = cfg_GetFieldCount(config); i < count; i++) {
+    cfg_GetFieldName(config, i, field);
+    if(cfg_GetFieldType(config, field) == CFG_TYPE_OBJECT) {
+        // cfg_GetNode(config, field, ...)
+    }
+}
+```
 
 ## Opciones
 
@@ -131,25 +146,49 @@ Se definen antes del include.
 
 ## Pruebas
 
-`gamemodes/test.pwn` prueba toda la API al iniciar e imprime `[test] easyconfig: N ok, 0 fallidas`. Después el servidor queda abierto para probar a mano con comandos RCON.
+`gamemodes/test.pwn` prueba toda la API al iniciar e imprime `[test] easyconfig: N ok, 0 fallidas`. Después el servidor queda abierto para probar a mano, con comandos RCON en la consola o con `/cfg` en el juego.
+
+| Archivo | Contenido |
+|---|---|
+| `gamemodes/test.pwn` | Pruebas. |
+| `gamemodes/cmd_common.inc` | Rutas, tipos y valores, compartido por los comandos. |
+| `gamemodes/cmd_rcon.inc` | Comandos de consola. |
+| `gamemodes/cmd_dialogs.inc` | `/cfg` con diálogos. |
 
 Necesita:
 
-- Los plugins `json` y `sscanf` (2.8.3, el de NeshyRP).
+- Los plugins `json`, `sscanf` (2.8.3) y `pawncmd` (con su `pawncmd.cfg`), los de NeshyRP.
 - La carpeta `scriptfiles/config/`.
 - El filterscript `filterscripts/rcon_fix`: SA-MP 0.3.7 no llama `OnRconCommand` en el gamemode si ningún filterscript lo define.
 
 ```
-plugins json sscanf
+plugins json sscanf pawncmd
 filterscripts rcon_fix
 gamemode0 test
 ```
 
 Compilar el gamemode desde `gamemodes/` y el filterscript desde `filterscripts/`. Con `TEST_EXIT=1` en la línea del compilador, el servidor se cierra al terminar las pruebas.
 
-### Comandos
+Una ruta es `archivo` o `archivo.clave.clave` para sub-configuraciones.
 
-Se escriben en la consola del servidor. Una ruta es `archivo` o `archivo.clave.clave` para sub-configuraciones; el tipo es `int`, `float`, `bool` o `string`.
+### En el juego: `/cfg`
+
+Requiere `/rcon login <clave>`.
+
+| Uso | Resultado |
+|---|---|
+| `/cfg` | Lista de archivos abiertos. |
+| `/cfg anticheat`, `/cfg anticheat.psync` | Tabla con los campos de esa configuración (campo, tipo, valor). Un objeto se abre como otra configuración; un valor abre un diálogo para editarlo. Con padre, la primera fila vuelve atrás. |
+| `/cfg anticheat.psync.maxdist` | Si `maxdist` es un valor, abre directo el diálogo para editarlo. |
+
+- Un `bool` se elige de una lista; el resto se escribe. Un valor inválido vuelve a pedir el dato.
+- No cambia el tipo de un campo ni crea archivos u objetos: para eso, `cfg_create` y `cfg_set`.
+- Los arrays y `null` se muestran pero no se editan.
+- easyDialog cambia los `%` del texto por `#`, así que un string con `%` no se puede escribir desde el diálogo (sí con `cfg_set`).
+
+### En la consola
+
+El tipo es `int`, `float`, `bool` o `string`.
 
 | Comando | Uso |
 |---|---|

@@ -66,6 +66,19 @@
 #define CFG_JSON_ERR_WRONG_TYPE (3)
 
 
+// tipo de un campo (cfg_GetFieldType). un numero es CFG_TYPE_INT si no tiene decimales en el archivo.
+enum CFG_TYPE {
+    CFG_TYPE_NONE, // el campo no existe
+    CFG_TYPE_INT,
+    CFG_TYPE_FLOAT,
+    CFG_TYPE_BOOL,
+    CFG_TYPE_STRING,
+    CFG_TYPE_OBJECT, // se abre con cfg_GetNode
+    CFG_TYPE_ARRAY,
+    CFG_TYPE_NULL
+}
+
+
 static enum E_CONFIG_DATA {
     bool:E_CONFIG_VALID,
     Node:E_CONFIG_NODE,
@@ -113,6 +126,12 @@ forward Config:cfg_GetParent(Config:config);
 
 // true si el campo existe en la configuracion (de cualquier tipo)
 forward bool:cfg_HasField(Config:config, const field[]);
+
+// cantidad de campos de la configuracion. junto con cfg_GetFieldName sirve para recorrerlos:
+// for(new i, count = cfg_GetFieldCount(config); i < count; i++) { cfg_GetFieldName(config, i, field); ... }
+forward cfg_GetFieldCount(Config:config);
+forward bool:cfg_GetFieldName(Config:config, index, output[], const size = sizeof(output));
+forward CFG_TYPE:cfg_GetFieldType(Config:config, const field[]);
 
 /*
     Getters. Todos funcionan igual:
@@ -502,6 +521,49 @@ stock bool:cfg_HasField(Config:config, const field[])
 
     JSON_Cleanup(value);
     return true;
+}
+
+stock cfg_GetFieldCount(Config:config)
+{
+    if(!cfg_IsValid(config)) {
+        return 0;
+    }
+
+    // pawn-json no da la cantidad de claves: JSON_Keys falla al pasarse del final
+    new count, key[2];
+    while(JSON_Keys(s_ConfigData[config][E_CONFIG_NODE], count, key) == 0) {
+        count++;
+    }
+    return count;
+}
+
+stock bool:cfg_GetFieldName(Config:config, index, output[], const size = sizeof(output))
+{
+    if(!cfg_IsValid(config) || index < 0) {
+        return false;
+    }
+    return JSON_Keys(s_ConfigData[config][E_CONFIG_NODE], index, output, size) == 0;
+}
+
+stock CFG_TYPE:cfg_GetFieldType(Config:config, const field[])
+{
+    // JSON_GetType retorna JSON_NODE_NUMBER tambien cuando el campo no existe
+    if(!cfg_HasField(config, field)) {
+        return CFG_TYPE_NONE;
+    }
+
+    switch(JSON_GetType(s_ConfigData[config][E_CONFIG_NODE], field)) {
+        case JSON_NODE_NUMBER: {
+            // JSON_GetInt solo acepta numeros sin decimales
+            new value;
+            return (JSON_GetInt(s_ConfigData[config][E_CONFIG_NODE], field, value) == 0) ? CFG_TYPE_INT : CFG_TYPE_FLOAT;
+        }
+        case JSON_NODE_BOOLEAN: return CFG_TYPE_BOOL;
+        case JSON_NODE_STRING:  return CFG_TYPE_STRING;
+        case JSON_NODE_OBJECT:  return CFG_TYPE_OBJECT;
+        case JSON_NODE_ARRAY:   return CFG_TYPE_ARRAY;
+    }
+    return CFG_TYPE_NULL;
 }
 
 

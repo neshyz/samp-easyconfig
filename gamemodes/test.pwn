@@ -1,14 +1,22 @@
 /*
-    Pruebas de easyconfig.inc y comandos RCON para editar configuraciones desde la consola.
-    Necesita la carpeta scriptfiles/config/, los plugins json y sscanf, y el filterscript rcon_fix.
+    Pruebas de easyconfig.inc, con comandos para editar configuraciones a mano:
+    - en la consola, comandos RCON (cmd_rcon.inc; cfg_help los lista).
+    - en el juego, /cfg con dialogos (cmd_dialogs.inc; requiere /rcon login).
 
-    Al iniciar corre las pruebas y deja el servidor abierto (escribir cfg_help en la consola).
-    Compilado con TEST_EXIT=1 sale al terminar las pruebas.
+    Necesita la carpeta scriptfiles/config/, los plugins json, sscanf y pawncmd, y el filterscript rcon_fix.
+
+    Al iniciar corre las pruebas y deja el servidor abierto. Compilado con TEST_EXIT=1 sale al terminar las pruebas.
 */
 #include <a_samp>
 #include <json>
 #include <sscanf2>
+#include <Pawn.CMD>
+#include <easyDialog>
 #include "../easyconfig.inc"
+
+#include "cmd_common.inc"
+#include "cmd_rcon.inc"
+#include "cmd_dialogs.inc"
 
 #define TEST_FILE "easyconfig_test"
 
@@ -25,6 +33,63 @@ stock Check(bool:ok, line)
 }
 
 main() {}
+
+#define FIELDS_FILE "easyconfig_test_fields"
+
+// recorrer campos y tipos (cfg_GetFieldCount, cfg_GetFieldName, cfg_GetFieldType)
+TestFields()
+{
+    fremove("config/" FIELDS_FILE ".json");
+
+    new Config:root = cfg_File(FIELDS_FILE), Config:x, name[32];
+
+    Check(cfg_GetFieldCount(root) == 0, __line);
+    Check(!cfg_GetFieldName(root, 0, name), __line);
+
+    cfg_SetInt(root, "i", 1);
+    cfg_SetFloat(root, "f", 1.5);
+    cfg_SetFloat(root, "f_entero", 3.0); // escrito como float, sigue siendo float aunque no tenga decimales
+    cfg_SetBool(root, "b", true);
+    cfg_SetString(root, "s", "hola");
+    cfg_GetNode(root, "o", x);
+
+    Check(cfg_GetFieldCount(root) == 6, __line);
+    Check(cfg_GetFieldType(root, "i") == CFG_TYPE_INT, __line);
+    Check(cfg_GetFieldType(root, "f") == CFG_TYPE_FLOAT, __line);
+    Check(cfg_GetFieldType(root, "f_entero") == CFG_TYPE_FLOAT, __line);
+    Check(cfg_GetFieldType(root, "b") == CFG_TYPE_BOOL, __line);
+    Check(cfg_GetFieldType(root, "s") == CFG_TYPE_STRING, __line);
+    Check(cfg_GetFieldType(root, "o") == CFG_TYPE_OBJECT, __line);
+    Check(cfg_GetFieldType(root, "no_existe") == CFG_TYPE_NONE, __line);
+
+    // cada indice da un campo distinto que existe (el orden depende de la version del plugin)
+    new found;
+    for(new i, count = cfg_GetFieldCount(root); i < count; i++) {
+        if(cfg_GetFieldName(root, i, name) && cfg_HasField(root, name)) {
+            found++;
+        }
+    }
+    Check(found == 6, __line);
+    Check(!cfg_GetFieldName(root, 6, name) && !cfg_GetFieldName(root, -1, name), __line);
+
+    // arrays y null solo se pueden escribir a mano en el archivo
+    new File:handle = fopen("config/" FIELDS_FILE ".json", io_write);
+    fwrite(handle, "{\"a\": [1, 2], \"n\": null, \"e\": 7.0}");
+    fclose(handle);
+    cfg_Reload(root);
+    Check(cfg_GetFieldType(root, "a") == CFG_TYPE_ARRAY, __line);
+    Check(cfg_GetFieldType(root, "n") == CFG_TYPE_NULL, __line);
+    Check(cfg_GetFieldType(root, "e") == CFG_TYPE_FLOAT, __line); // 7.0 en el archivo es float
+    Check(cfg_GetFieldCount(root) == 3, __line);
+
+    // configuracion invalida
+    Check(cfg_GetFieldCount(INVALID_CONFIG) == 0, __line);
+    Check(cfg_GetFieldType(INVALID_CONFIG, "a") == CFG_TYPE_NONE, __line);
+    Check(!cfg_GetFieldName(INVALID_CONFIG, 0, name), __line);
+
+    cfg_Close(root);
+    fremove("config/" FIELDS_FILE ".json");
+}
 
 #define NODES_FILE "easyconfig_test_nodes"
 
@@ -178,6 +243,7 @@ RunTests()
     fremove("config/" TEST_FILE ".json");
 
     TestNodes();
+    TestFields();
 
     // con las pruebas cerradas no tiene que quedar ningun nodo vivo de mas en pawn-json
     Check(JSON_CountNodes() == nodesBefore, __line);
@@ -194,341 +260,14 @@ public OnGameModeInit()
     #else
         print("[cmd] escribir cfg_help para ver los comandos de configuracion");
     #endif
+
+    // para poder spawnear y usar /cfg
+    AddPlayerClass(0, 1958.33, 1343.12, 15.36, 269.15, 0, 0, 0, 0, 0, 0);
     return 1;
 }
 
-
-/*
-    COMANDOS RCON
-
-    Las configuraciones se nombran con una ruta: "archivo" o "archivo.clave.clave" para sub-configuraciones.
-    cfg_create y cfg_set crean lo que falte; el resto de los comandos no crea archivos ni objetos.
-*/
-
-// los formatos de sscanf repiten estos tamanios a mano (s[128], s[64], ...): sscanf 2.8.3 no soporta s[*]
-#define CMD_MAX_PATH    (128)
-#define CMD_MAX_FIELD   (64)
-#define CMD_MAX_VALUE   (256)
-
-enum E_CMD_TYPE {
-    CMD_TYPE_INVALID,
-    CMD_TYPE_INT,
-    CMD_TYPE_FLOAT,
-    CMD_TYPE_BOOL,
-    CMD_TYPE_STRING
-}
-
-static E_CMD_TYPE:Cmd_ParseType(const type[])
+public OnPlayerConnect(playerid)
 {
-    if(!strcmp(type, "int", true))      return CMD_TYPE_INT;
-    if(!strcmp(type, "float", true))    return CMD_TYPE_FLOAT;
-    if(!strcmp(type, "bool", true))     return CMD_TYPE_BOOL;
-    if(!strcmp(type, "string", true))   return CMD_TYPE_STRING;
-
-    printf("[cmd] tipo invalido \"%s\" (int, float, bool o string)", type);
-    return CMD_TYPE_INVALID;
-}
-
-// "true"/"1" o "false"/"0"
-static bool:Cmd_ParseBool(const value[], &bool:output)
-{
-    if(!strcmp(value, "true", true) || !strcmp(value, "1")) {
-        output = true;
-        return true;
-    }
-    if(!strcmp(value, "false", true) || !strcmp(value, "0")) {
-        output = false;
-        return true;
-    }
-    return false;
-}
-
-// abre la configuracion de una ruta "archivo.clave.clave". con create = false no crea nada que no exista.
-// con quiet = true no imprime por que fallo (lo usa cfg_create para saber si la ruta ya existia).
-static Config:Cmd_ResolvePath(const path[], bool:create, bool:quiet = false)
-{
-    new part[MAX_CONFIG_FILE_NAME], file[CMD_MAX_PATH], start, end, len = strlen(path), Config:config = INVALID_CONFIG;
-
-    do {
-        end = strfind(path, ".", false, start);
-        if(end == -1) {
-            end = len;
-        }
-
-        if(end - start <= 0 || end - start >= MAX_CONFIG_FILE_NAME) {
-            if(!quiet) printf("[cmd] ruta invalida \"%s\": cada parte tiene entre 1 y %d caracteres", path, MAX_CONFIG_FILE_NAME - 1);
-            return INVALID_CONFIG;
-        }
-        strmid(part, path, start, end);
-
-        if(config == INVALID_CONFIG) {
-            format(file, sizeof(file), CFG_DIRECTORY "%s" CFG_EXTENSION, part);
-            if(!create && !fexist(file)) {
-                if(!quiet) printf("[cmd] no existe el archivo \"%s\"", file);
-                return INVALID_CONFIG;
-            }
-
-            config = cfg_File(part);
-            if(config == INVALID_CONFIG) {
-                return INVALID_CONFIG;
-            }
-        }
-        else if(!cfg_GetNode(config, part, config, create)) {
-            if(!quiet) printf("[cmd] \"%s\" no existe o no es un objeto", part);
-            return INVALID_CONFIG;
-        }
-
-        start = end + 1;
-    } while(start < len);
-
-    return config;
-}
-
-// nombre completo de una configuracion abierta, como en las rutas ("archivo.clave")
-static Cmd_GetFullName(Config:config, output[], const size = sizeof(output))
-{
-    new name[MAX_CONFIG_FILE_NAME], Config:parent = cfg_GetParent(config);
-
-    if(parent != INVALID_CONFIG) {
-        Cmd_GetFullName(parent, output, size);
-        strcat(output, ".", size);
-    } else {
-        output[0] = EOS;
-    }
-
-    cfg_GetName(config, name);
-    strcat(output, name, size);
-}
-
-static Cmd_Help()
-{
-    print("[cmd] comandos de configuracion (ruta = archivo o archivo.clave.clave):");
-    print("  cfg_list                                  configuraciones abiertas");
-    print("  cfg_create <ruta>                         crea el archivo o los objetos que falten");
-    print("  cfg_cat <archivo>                         muestra el archivo .json");
-    print("  cfg_get <ruta> <tipo> <campo>             lee un campo (tipo: int, float, bool, string)");
-    print("  cfg_set <ruta> <tipo> <campo> <valor>     escribe un campo, crea lo que falte");
-    print("  cfg_has <ruta> <campo>                    indica si el campo existe");
-    print("  cfg_reload <ruta>                         relee el archivo");
-    print("  cfg_close <ruta>                          cierra la configuracion y sus sub-configuraciones");
-    print("  cfg_test                                  corre las pruebas");
-}
-
-static Cmd_List()
-{
-    new name[CMD_MAX_PATH], count;
-
-    for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
-        if(!cfg_IsValid(i)) {
-            continue;
-        }
-
-        Cmd_GetFullName(i, name);
-        printf("  %d: %s", _:i, name);
-        count++;
-    }
-    printf("[cmd] %d configuraciones abiertas", count);
-}
-
-static Cmd_Cat(const params[])
-{
-    new name[MAX_CONFIG_FILE_NAME], file[CMD_MAX_PATH], line[CMD_MAX_VALUE];
-    if(sscanf(params, "s[32]", name)) {
-        print("[cmd] uso: cfg_cat <archivo>");
-        return;
-    }
-
-    format(file, sizeof(file), CFG_DIRECTORY "%s" CFG_EXTENSION, name);
-
-    new File:handle = fopen(file, io_read);
-    if(!handle) {
-        printf("[cmd] no se pudo abrir \"%s\"", file);
-        return;
-    }
-
-    printf("[cmd] %s:", file);
-    while(fread(handle, line)) {
-        // fread deja el salto de linea al final
-        for(new i = strlen(line) - 1; i >= 0 && (line[i] == '\n' || line[i] == '\r'); i--) {
-            line[i] = EOS;
-        }
-        print(line);
-    }
-    fclose(handle);
-}
-
-static Cmd_Get(const params[])
-{
-    new path[CMD_MAX_PATH], type[8], field[CMD_MAX_FIELD];
-    if(sscanf(params, "s[128]s[8]s[64]", path, type, field)) {
-        print("[cmd] uso: cfg_get <ruta> <tipo> <campo>");
-        return;
-    }
-
-    new E_CMD_TYPE:t = Cmd_ParseType(type);
-    if(t == CMD_TYPE_INVALID) {
-        return;
-    }
-
-    new Config:config = Cmd_ResolvePath(path, false);
-    if(config == INVALID_CONFIG) {
-        return;
-    }
-
-    // sin default: si el campo falta o es de otro tipo, easyconfig imprime el motivo
-    switch(t) {
-        case CMD_TYPE_INT: {
-            new value;
-            if(cfg_GetInt(config, field, value)) printf("[cmd] %s.%s = %d", path, field, value);
-        }
-        case CMD_TYPE_FLOAT: {
-            new Float:value;
-            if(cfg_GetFloat(config, field, value)) printf("[cmd] %s.%s = %f", path, field, value);
-        }
-        case CMD_TYPE_BOOL: {
-            new bool:value;
-            if(cfg_GetBool(config, field, value)) printf("[cmd] %s.%s = %s", path, field, value ? ("true") : ("false"));
-        }
-        case CMD_TYPE_STRING: {
-            new value[CMD_MAX_VALUE];
-            if(cfg_GetString(config, field, value)) printf("[cmd] %s.%s = \"%s\"", path, field, value);
-        }
-    }
-}
-
-static Cmd_Set(const params[])
-{
-    new path[CMD_MAX_PATH], type[8], field[CMD_MAX_FIELD], value[CMD_MAX_VALUE];
-
-    // el ultimo s[] toma el resto de la linea: los strings pueden tener espacios
-    if(sscanf(params, "s[128]s[8]s[64]s[256]", path, type, field, value)) {
-        print("[cmd] uso: cfg_set <ruta> <tipo> <campo> <valor>");
-        return;
-    }
-
-    new E_CMD_TYPE:t = Cmd_ParseType(type);
-    if(t == CMD_TYPE_INVALID) {
-        return;
-    }
-
-    // se valida el valor antes de abrir la ruta, para no crear archivos u objetos por un error de tipeo
-    new intValue, Float:floatValue, bool:boolValue;
-    switch(t) {
-        case CMD_TYPE_INT: {
-            if(sscanf(value, "i", intValue)) {
-                printf("[cmd] \"%s\" no es un int", value);
-                return;
-            }
-        }
-        case CMD_TYPE_FLOAT: {
-            if(sscanf(value, "f", floatValue)) {
-                printf("[cmd] \"%s\" no es un float", value);
-                return;
-            }
-        }
-        case CMD_TYPE_BOOL: {
-            if(!Cmd_ParseBool(value, boolValue)) {
-                printf("[cmd] \"%s\" no es un bool (true, false, 1 o 0)", value);
-                return;
-            }
-        }
-    }
-
-    new Config:config = Cmd_ResolvePath(path, true);
-    if(config == INVALID_CONFIG) {
-        return;
-    }
-
-    new bool:ok;
-    switch(t) {
-        case CMD_TYPE_INT:      ok = cfg_SetInt(config, field, intValue);
-        case CMD_TYPE_FLOAT:    ok = cfg_SetFloat(config, field, floatValue);
-        case CMD_TYPE_BOOL:     ok = cfg_SetBool(config, field, boolValue);
-        case CMD_TYPE_STRING:   ok = cfg_SetString(config, field, value);
-    }
-
-    printf("[cmd] %s.%s %s", path, field, ok ? ("guardado") : ("no se pudo guardar"));
-}
-
-static Cmd_Has(const params[])
-{
-    new path[CMD_MAX_PATH], field[CMD_MAX_FIELD];
-    if(sscanf(params, "s[128]s[64]", path, field)) {
-        print("[cmd] uso: cfg_has <ruta> <campo>");
-        return;
-    }
-
-    new Config:config = Cmd_ResolvePath(path, false);
-    if(config != INVALID_CONFIG) {
-        printf("[cmd] %s.%s %s", path, field, cfg_HasField(config, field) ? ("existe") : ("no existe"));
-    }
-}
-
-static Cmd_Reload(const params[])
-{
-    new path[CMD_MAX_PATH];
-    if(sscanf(params, "s[128]", path)) {
-        print("[cmd] uso: cfg_reload <ruta>");
-        return;
-    }
-
-    new Config:config = Cmd_ResolvePath(path, false);
-    if(config != INVALID_CONFIG) {
-        printf("[cmd] %s %s", path, cfg_Reload(config) ? ("releido") : ("no se pudo releer, se conservan los valores anteriores"));
-    }
-}
-
-static Cmd_Close(const params[])
-{
-    new path[CMD_MAX_PATH];
-    if(sscanf(params, "s[128]", path)) {
-        print("[cmd] uso: cfg_close <ruta>");
-        return;
-    }
-
-    new Config:config = Cmd_ResolvePath(path, false);
-    if(config != INVALID_CONFIG) {
-        cfg_Close(config);
-        printf("[cmd] %s cerrado", path);
-    }
-}
-
-static Cmd_Create(const params[])
-{
-    new path[CMD_MAX_PATH];
-    if(sscanf(params, "s[128]", path)) {
-        print("[cmd] uso: cfg_create <ruta>");
-        return;
-    }
-
-    if(Cmd_ResolvePath(path, false, true) != INVALID_CONFIG) {
-        printf("[cmd] %s ya existe", path);
-        return;
-    }
-
-    if(Cmd_ResolvePath(path, true) != INVALID_CONFIG) {
-        printf("[cmd] %s creado", path);
-    }
-}
-
-public OnRconCommand(cmd[])
-{
-    new name[16], params[CMD_MAX_PATH + CMD_MAX_FIELD + CMD_MAX_VALUE];
-    if(sscanf(cmd, "s[16]S()[448]", name, params)) {
-        return 0;
-    }
-
-    if(!strcmp(name, "cfg_help"))           Cmd_Help();
-    else if(!strcmp(name, "cfg_list"))      Cmd_List();
-    else if(!strcmp(name, "cfg_create"))    Cmd_Create(params);
-    else if(!strcmp(name, "cfg_cat"))       Cmd_Cat(params);
-    else if(!strcmp(name, "cfg_get"))       Cmd_Get(params);
-    else if(!strcmp(name, "cfg_set"))       Cmd_Set(params);
-    else if(!strcmp(name, "cfg_has"))       Cmd_Has(params);
-    else if(!strcmp(name, "cfg_reload"))    Cmd_Reload(params);
-    else if(!strcmp(name, "cfg_close"))     Cmd_Close(params);
-    else if(!strcmp(name, "cfg_test"))      RunTests();
-    else return 0;
-
+    SendClientMessage(playerid, COLOR_CFG_INFO, "[cfg] /rcon login <clave> y despues /cfg [ruta] para ver y editar configuraciones.");
     return 1;
 }
