@@ -1,6 +1,6 @@
 {
-	"user": "neshygames",
-	"repo": "easyconfig",
+	"user": "neshyz",
+	"repo": "samp-easyconfig",
 	"entry": "gamemodes/test.pwn",
 	"output": "gamemodes/test.amx",
 	"include_path": ".",
