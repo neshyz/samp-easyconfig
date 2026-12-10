@@ -92,7 +92,7 @@ TestNodes()
     Check(cfg_GetInt(ac, "maxdist", i) && i == 77, __line);
 
     cfg_Close(root);
-    fremove("config/" NODES_FILE ".json");
+    // fremove("config/" NODES_FILE ".json");
 }
 
 RunTests()
@@ -202,7 +202,7 @@ public OnGameModeInit()
     COMANDOS RCON
 
     Las configuraciones se nombran con una ruta: "archivo" o "archivo.clave.clave" para sub-configuraciones.
-    cfg_set crea lo que falte; el resto de los comandos no crea archivos ni objetos.
+    cfg_create y cfg_set crean lo que falte; el resto de los comandos no crea archivos ni objetos.
 */
 
 // los formatos de sscanf repiten estos tamanios a mano (s[128], s[64], ...): sscanf 2.8.3 no soporta s[*]
@@ -244,7 +244,8 @@ static bool:Cmd_ParseBool(const value[], &bool:output)
 }
 
 // abre la configuracion de una ruta "archivo.clave.clave". con create = false no crea nada que no exista.
-static Config:Cmd_ResolvePath(const path[], bool:create)
+// con quiet = true no imprime por que fallo (lo usa cfg_create para saber si la ruta ya existia).
+static Config:Cmd_ResolvePath(const path[], bool:create, bool:quiet = false)
 {
     new part[MAX_CONFIG_FILE_NAME], file[CMD_MAX_PATH], start, end, len = strlen(path), Config:config = INVALID_CONFIG;
 
@@ -255,7 +256,7 @@ static Config:Cmd_ResolvePath(const path[], bool:create)
         }
 
         if(end - start <= 0 || end - start >= MAX_CONFIG_FILE_NAME) {
-            printf("[cmd] ruta invalida \"%s\": cada parte tiene entre 1 y %d caracteres", path, MAX_CONFIG_FILE_NAME - 1);
+            if(!quiet) printf("[cmd] ruta invalida \"%s\": cada parte tiene entre 1 y %d caracteres", path, MAX_CONFIG_FILE_NAME - 1);
             return INVALID_CONFIG;
         }
         strmid(part, path, start, end);
@@ -263,7 +264,7 @@ static Config:Cmd_ResolvePath(const path[], bool:create)
         if(config == INVALID_CONFIG) {
             format(file, sizeof(file), CFG_DIRECTORY "%s" CFG_EXTENSION, part);
             if(!create && !fexist(file)) {
-                printf("[cmd] no existe el archivo \"%s\"", file);
+                if(!quiet) printf("[cmd] no existe el archivo \"%s\"", file);
                 return INVALID_CONFIG;
             }
 
@@ -273,7 +274,7 @@ static Config:Cmd_ResolvePath(const path[], bool:create)
             }
         }
         else if(!cfg_GetNode(config, part, config, create)) {
-            printf("[cmd] \"%s\" no existe o no es un objeto", part);
+            if(!quiet) printf("[cmd] \"%s\" no existe o no es un objeto", part);
             return INVALID_CONFIG;
         }
 
@@ -303,6 +304,7 @@ static Cmd_Help()
 {
     print("[cmd] comandos de configuracion (ruta = archivo o archivo.clave.clave):");
     print("  cfg_list                                  configuraciones abiertas");
+    print("  cfg_create <ruta>                         crea el archivo o los objetos que falten");
     print("  cfg_cat <archivo>                         muestra el archivo .json");
     print("  cfg_get <ruta> <tipo> <campo>             lee un campo (tipo: int, float, bool, string)");
     print("  cfg_set <ruta> <tipo> <campo> <valor>     escribe un campo, crea lo que falte");
@@ -491,6 +493,24 @@ static Cmd_Close(const params[])
     }
 }
 
+static Cmd_Create(const params[])
+{
+    new path[CMD_MAX_PATH];
+    if(sscanf(params, "s[128]", path)) {
+        print("[cmd] uso: cfg_create <ruta>");
+        return;
+    }
+
+    if(Cmd_ResolvePath(path, false, true) != INVALID_CONFIG) {
+        printf("[cmd] %s ya existe", path);
+        return;
+    }
+
+    if(Cmd_ResolvePath(path, true) != INVALID_CONFIG) {
+        printf("[cmd] %s creado", path);
+    }
+}
+
 public OnRconCommand(cmd[])
 {
     new name[16], params[CMD_MAX_PATH + CMD_MAX_FIELD + CMD_MAX_VALUE];
@@ -500,6 +520,7 @@ public OnRconCommand(cmd[])
 
     if(!strcmp(name, "cfg_help"))           Cmd_Help();
     else if(!strcmp(name, "cfg_list"))      Cmd_List();
+    else if(!strcmp(name, "cfg_create"))    Cmd_Create(params);
     else if(!strcmp(name, "cfg_cat"))       Cmd_Cat(params);
     else if(!strcmp(name, "cfg_get"))       Cmd_Get(params);
     else if(!strcmp(name, "cfg_set"))       Cmd_Set(params);

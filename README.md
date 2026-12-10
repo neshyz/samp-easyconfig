@@ -155,6 +155,7 @@ Se escriben en la consola del servidor. Una ruta es `archivo` o `archivo.clave.c
 |---|---|
 | `cfg_help` | Lista los comandos. |
 | `cfg_list` | Configuraciones abiertas, con su id. |
+| `cfg_create <ruta>` | Crea el archivo y los objetos que falten, sin escribir campos. Avisa si ya existía. |
 | `cfg_cat <archivo>` | Muestra el `.json`. |
 | `cfg_get <ruta> <tipo> <campo>` | Lee un campo. |
 | `cfg_set <ruta> <tipo> <campo> <valor>` | Escribe un campo. Crea el archivo y los objetos que falten. Un `string` puede tener espacios. |
@@ -163,7 +164,7 @@ Se escriben en la consola del servidor. Una ruta es `archivo` o `archivo.clave.c
 | `cfg_close <ruta>` | Cierra la configuración y sus sub-configuraciones. |
 | `cfg_test` | Vuelve a correr las pruebas. |
 
-Solo `cfg_set` crea cosas; el resto falla si el archivo o el objeto no existe.
+Solo `cfg_create` y `cfg_set` crean cosas; el resto falla si el archivo o el objeto no existe.
 
 ```
 cfg_set anticheat.psync float maxdist 50.5
