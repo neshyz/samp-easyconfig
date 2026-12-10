@@ -1,1 +1,10 @@
 *.amx
+
+# servidor de prueba local
+samp-server.exe
+server.cfg
+server_log.txt
+plugins/
+scriptfiles/
+crashinfo.txt
+logs/
