@@ -124,6 +124,9 @@ forward bool:cfg_GetName(Config:config, output[], const size = sizeof(output));
 // configuracion de la que se saco una sub-configuracion. INVALID_CONFIG si es un archivo.
 forward Config:cfg_GetParent(Config:config);
 
+// nombre completo: "archivo", o "archivo.clave.clave" en una sub-configuracion
+forward bool:cfg_GetFullName(Config:config, output[], const size = sizeof(output));
+
 // true si el campo existe en la configuracion (de cualquier tipo)
 forward bool:cfg_HasField(Config:config, const field[]);
 
@@ -234,9 +237,13 @@ static stock Config:cfg_GetRoot(Config:config)
     return config;
 }
 
-// nombre para mensajes: "archivo" o "archivo.clave.clave"
-static stock cfg_GetFullName(Config:config, output[], const size = sizeof(output))
+stock bool:cfg_GetFullName(Config:config, output[], const size = sizeof(output))
 {
+    if(!cfg_IsValid(config)) {
+        output[0] = EOS;
+        return false;
+    }
+
     new Config:parent = s_ConfigData[config][E_CONFIG_PARENT], name[MAX_CONFIG_FILE_NAME];
 
     if(parent != INVALID_CONFIG) {
@@ -248,6 +255,7 @@ static stock cfg_GetFullName(Config:config, output[], const size = sizeof(output
 
     strunpack(name, s_ConfigData[config][E_CONFIG_NAME]);
     strcat(output, name, size);
+    return true;
 }
 
 // copia el objeto `field` de `parent` en un nodo nuevo. 0 = ok, 1 = no existe, 2 = no es un objeto.

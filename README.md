@@ -112,6 +112,7 @@ Los errores se imprimen en consola con el prefijo `[easyConfig]`.
 | `bool:cfg_IsValid(Config:config)` | |
 | `bool:cfg_GetName(Config:config, output[], size)` | Nombre del archivo, o clave del objeto en una sub-configuración. |
 | `Config:cfg_GetParent(Config:config)` | Configuración de la que salió una sub-configuración. `INVALID_CONFIG` si es un archivo. |
+| `bool:cfg_GetFullName(Config:config, output[], size)` | `"archivo"`, o `"archivo.clave.clave"` en una sub-configuración. |
 | `cfg_GetFieldCount(Config:config)` | Cantidad de campos. |
 | `bool:cfg_GetFieldName(Config:config, index, output[], size)` | Nombre del campo en la posición `index` (de `0` a `cfg_GetFieldCount - 1`). |
 | `CFG_TYPE:cfg_GetFieldType(Config:config, const field[])` | Tipo de un campo: `CFG_TYPE_INT`, `CFG_TYPE_FLOAT`, `CFG_TYPE_BOOL`, `CFG_TYPE_STRING`, `CFG_TYPE_OBJECT`, `CFG_TYPE_ARRAY`, `CFG_TYPE_NULL`, o `CFG_TYPE_NONE` si no existe. Un número es `CFG_TYPE_INT` solo si en el archivo no tiene decimales (`7.0` es float). |
@@ -144,16 +145,49 @@ Se definen antes del include.
 - Los floats se guardan con precisión de `Float` de Pawn (32 bits): un default `0.1` queda escrito como `0.10000000149011612`. Se lee bien, pero en el archivo se ve así; si molesta, editar el valor a mano.
 - Cada default escrito guarda el archivo completo al momento. Está pensado para cargas al iniciar, no para escribir en cada tick.
 
+## Editor en el juego (opcional)
+
+`easyconfig_editor.inc` agrega `/cfg` para ver y editar configuraciones con diálogos. Va después de `easyconfig.inc` y necesita [sscanf](https://github.com/Y-Less/sscanf), [easyDialog](https://github.com/Awsomedude/easyDialog) y [Pawn.CMD](https://github.com/katursis/Pawn.CMD):
+
+```pawn
+#include <a_samp>
+#include <json>
+#include <sscanf2>
+#include <Pawn.CMD>
+#include <easyDialog>
+#include <easyconfig>
+#include <easyconfig_editor>
+```
+
+Una ruta es `archivo` o `archivo.clave.clave` para sub-configuraciones.
+
+| Uso | Resultado |
+|---|---|
+| `/cfg` | Lista de archivos abiertos. |
+| `/cfg anticheat`, `/cfg anticheat.psync` | Tabla con los campos de esa configuración (campo, tipo, valor). Un objeto se abre como otra configuración; un valor abre un diálogo para editarlo. Con padre, la primera fila vuelve atrás. |
+| `/cfg anticheat.psync.maxdist` | Si `maxdist` es un valor, abre directo el diálogo para editarlo. |
+
+- `/cfg` solo pide `IsPlayerAdmin` (`/rcon login`). Para usar otros permisos, definir `CFG_EDITOR_NO_COMMAND` antes del include y llamar `cfg_ShowEditor(playerid, path[] = "")` desde un comando propio. Así tampoco hace falta Pawn.CMD.
+- Un `bool` se elige de una lista; el resto se escribe. Un valor inválido vuelve a pedir el dato.
+- No cambia el tipo de un campo ni crea archivos u objetos.
+- Los arrays y `null` se muestran pero no se editan.
+- easyDialog cambia los `%` del texto por `#`, así que un string con `%` no se puede escribir desde el diálogo.
+
+También expone las funciones que usa, por si sirven para otros comandos:
+
+| Función | Uso |
+|---|---|
+| `Config:cfg_ResolvePath(const path[], bool:create, bool:quiet = false)` | Abre la configuración de una ruta. Con `create` crea el archivo y los objetos que falten. |
+| `CFG_TYPE:cfg_ParseType(const type[])` | `"int"`, `"float"`, `"bool"` o `"string"` a `CFG_TYPE`. |
+| `cfg_GetTypeName(CFG_TYPE:type, output[], size)` | Nombre de un tipo para mostrar. |
+| `bool:cfg_SetValueFromString(config, field, CFG_TYPE:type, const value[])` | Escribe un valor dado como texto (por ejemplo, lo que escribió un jugador). `false` si no es válido para el tipo. |
+| `cfg_FormatValue(config, field, output[], size)` | Valor de un campo como texto (`"50.5"`, `"true"`, `"{3 campos}"`). |
+
+Opciones (antes del include): `CFG_EDITOR_NO_COMMAND`, `CFG_EDITOR_VALUE_LEN` (largo de un valor en la tabla), `CFG_EDITOR_COLOR_INFO` y `CFG_EDITOR_COLOR_ERROR`.
+
 ## Pruebas
 
-`gamemodes/test.pwn` prueba toda la API al iniciar e imprime `[test] easyconfig: N ok, 0 fallidas`. Después el servidor queda abierto para probar a mano, con comandos RCON en la consola o con `/cfg` en el juego.
-
-| Archivo | Contenido |
-|---|---|
-| `gamemodes/test.pwn` | Pruebas. |
-| `gamemodes/cmd_common.inc` | Rutas, tipos y valores, compartido por los comandos. |
-| `gamemodes/cmd_rcon.inc` | Comandos de consola. |
-| `gamemodes/cmd_dialogs.inc` | `/cfg` con diálogos. |
+`gamemodes/test.pwn` prueba toda la API al iniciar e imprime `[test] easyconfig: N ok, 0 fallidas`. Después el servidor queda abierto para probar a mano, con comandos RCON en la consola (`gamemodes/cmd_rcon.inc`) o con `/cfg` en el juego (incluye el editor).
 
 Necesita:
 
@@ -169,26 +203,9 @@ gamemode0 test
 
 Compilar el gamemode desde `gamemodes/` y el filterscript desde `filterscripts/`. Con `TEST_EXIT=1` en la línea del compilador, el servidor se cierra al terminar las pruebas.
 
-Una ruta es `archivo` o `archivo.clave.clave` para sub-configuraciones.
+### Comandos de consola
 
-### En el juego: `/cfg`
-
-Requiere `/rcon login <clave>`.
-
-| Uso | Resultado |
-|---|---|
-| `/cfg` | Lista de archivos abiertos. |
-| `/cfg anticheat`, `/cfg anticheat.psync` | Tabla con los campos de esa configuración (campo, tipo, valor). Un objeto se abre como otra configuración; un valor abre un diálogo para editarlo. Con padre, la primera fila vuelve atrás. |
-| `/cfg anticheat.psync.maxdist` | Si `maxdist` es un valor, abre directo el diálogo para editarlo. |
-
-- Un `bool` se elige de una lista; el resto se escribe. Un valor inválido vuelve a pedir el dato.
-- No cambia el tipo de un campo ni crea archivos u objetos: para eso, `cfg_create` y `cfg_set`.
-- Los arrays y `null` se muestran pero no se editan.
-- easyDialog cambia los `%` del texto por `#`, así que un string con `%` no se puede escribir desde el diálogo (sí con `cfg_set`).
-
-### En la consola
-
-El tipo es `int`, `float`, `bool` o `string`.
+El tipo es `int`, `float`, `bool` o `string`. Sirven también para lo que el editor no hace (crear archivos u objetos, cambiar el tipo de un campo, strings con `%`).
 
 | Comando | Uso |
 |---|---|

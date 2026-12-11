@@ -1,7 +1,7 @@
 /*
     Pruebas de easyconfig.inc, con comandos para editar configuraciones a mano:
     - en la consola, comandos RCON (cmd_rcon.inc; cfg_help los lista).
-    - en el juego, /cfg con dialogos (cmd_dialogs.inc; requiere /rcon login).
+    - en el juego, /cfg con dialogos (modulo easyconfig_editor.inc; requiere /rcon login).
 
     Necesita la carpeta scriptfiles/config/, los plugins json, sscanf y pawncmd, y el filterscript rcon_fix.
 
@@ -13,10 +13,9 @@
 #include <Pawn.CMD>
 #include <easyDialog>
 #include "../easyconfig.inc"
+#include "../easyconfig_editor.inc"
 
-#include "cmd_common.inc"
 #include "cmd_rcon.inc"
-#include "cmd_dialogs.inc"
 
 #define TEST_FILE "easyconfig_test"
 
@@ -268,6 +267,6 @@ public OnGameModeInit()
 
 public OnPlayerConnect(playerid)
 {
-    SendClientMessage(playerid, COLOR_CFG_INFO, "[cfg] /rcon login <clave> y despues /cfg [ruta] para ver y editar configuraciones.");
+    SendClientMessage(playerid, CFG_EDITOR_COLOR_INFO, "[cfg] /rcon login <clave> y despues /cfg [ruta] para ver y editar configuraciones.");
     return 1;
 }

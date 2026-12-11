@@ -1,7 +1,7 @@
 /*
     COMANDOS RCON
 
-    Se escriben en la consola del servidor (cfg_help los lista). Usan las rutas de cmd_common.inc.
+    Se escriben en la consola del servidor (cfg_help los lista). Usan las rutas y funciones de easyconfig_editor.inc.
     cfg_create y cfg_set crean lo que falte; el resto de los comandos no crea archivos ni objetos.
 */
 
@@ -23,7 +23,7 @@ static Cmd_Help()
 // tipo de un comando; imprime el error si no es valido
 static CFG_TYPE:Cmd_ParseTypeOrError(const type[])
 {
-    new CFG_TYPE:t = Cmd_ParseType(type);
+    new CFG_TYPE:t = cfg_ParseType(type);
     if(t == CFG_TYPE_NONE) {
         printf("[cmd] tipo invalido \"%s\" (int, float, bool o string)", type);
     }
@@ -32,14 +32,14 @@ static CFG_TYPE:Cmd_ParseTypeOrError(const type[])
 
 static Cmd_List()
 {
-    new name[CMD_MAX_PATH], count;
+    new name[CFG_EDITOR_MAX_PATH], count;
 
     for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
         if(!cfg_IsValid(i)) {
             continue;
         }
 
-        Cmd_GetFullName(i, name);
+        cfg_GetFullName(i, name);
         printf("  %d: %s", _:i, name);
         count++;
     }
@@ -48,7 +48,7 @@ static Cmd_List()
 
 static Cmd_Cat(const params[])
 {
-    new name[MAX_CONFIG_FILE_NAME], file[CMD_MAX_PATH], line[CMD_MAX_VALUE];
+    new name[MAX_CONFIG_FILE_NAME], file[CFG_EDITOR_MAX_PATH], line[CFG_EDITOR_MAX_VALUE];
     if(sscanf(params, "s[32]", name)) {
         print("[cmd] uso: cfg_cat <archivo>");
         return;
@@ -75,7 +75,7 @@ static Cmd_Cat(const params[])
 
 static Cmd_Get(const params[])
 {
-    new path[CMD_MAX_PATH], type[8], field[CMD_MAX_FIELD];
+    new path[CFG_EDITOR_MAX_PATH], type[8], field[CFG_EDITOR_MAX_FIELD];
     if(sscanf(params, "s[128]s[8]s[64]", path, type, field)) {
         print("[cmd] uso: cfg_get <ruta> <tipo> <campo>");
         return;
@@ -86,7 +86,7 @@ static Cmd_Get(const params[])
         return;
     }
 
-    new Config:config = Cmd_ResolvePath(path, false);
+    new Config:config = cfg_ResolvePath(path, false);
     if(config == INVALID_CONFIG) {
         return;
     }
@@ -106,7 +106,7 @@ static Cmd_Get(const params[])
             if(cfg_GetBool(config, field, value)) printf("[cmd] %s.%s = %s", path, field, value ? ("true") : ("false"));
         }
         case CFG_TYPE_STRING: {
-            new value[CMD_MAX_VALUE];
+            new value[CFG_EDITOR_MAX_VALUE];
             if(cfg_GetString(config, field, value)) printf("[cmd] %s.%s = \"%s\"", path, field, value);
         }
     }
@@ -114,7 +114,7 @@ static Cmd_Get(const params[])
 
 static Cmd_Set(const params[])
 {
-    new path[CMD_MAX_PATH], type[8], field[CMD_MAX_FIELD], value[CMD_MAX_VALUE];
+    new path[CFG_EDITOR_MAX_PATH], type[8], field[CFG_EDITOR_MAX_FIELD], value[CFG_EDITOR_MAX_VALUE];
 
     // el ultimo s[] toma el resto de la linea: los strings pueden tener espacios
     if(sscanf(params, "s[128]s[8]s[64]s[256]", path, type, field, value)) {
@@ -128,28 +128,28 @@ static Cmd_Set(const params[])
     }
 
     // se valida el valor antes de abrir la ruta, para no crear archivos u objetos por un error de tipeo
-    if(!Cmd_IsValidValue(t, value)) {
+    if(!cfg_IsValidValue(t, value)) {
         printf("[cmd] \"%s\" no es un %s valido%s", value, type, (t == CFG_TYPE_BOOL) ? (" (true, false, 1 o 0)") : (""));
         return;
     }
 
-    new Config:config = Cmd_ResolvePath(path, true);
+    new Config:config = cfg_ResolvePath(path, true);
     if(config == INVALID_CONFIG) {
         return;
     }
 
-    printf("[cmd] %s.%s %s", path, field, Cmd_SetValue(config, field, t, value) ? ("guardado") : ("no se pudo guardar"));
+    printf("[cmd] %s.%s %s", path, field, cfg_SetValueFromString(config, field, t, value) ? ("guardado") : ("no se pudo guardar"));
 }
 
 static Cmd_Has(const params[])
 {
-    new path[CMD_MAX_PATH], field[CMD_MAX_FIELD];
+    new path[CFG_EDITOR_MAX_PATH], field[CFG_EDITOR_MAX_FIELD];
     if(sscanf(params, "s[128]s[64]", path, field)) {
         print("[cmd] uso: cfg_has <ruta> <campo>");
         return;
     }
 
-    new Config:config = Cmd_ResolvePath(path, false);
+    new Config:config = cfg_ResolvePath(path, false);
     if(config != INVALID_CONFIG) {
         printf("[cmd] %s.%s %s", path, field, cfg_HasField(config, field) ? ("existe") : ("no existe"));
     }
@@ -157,13 +157,13 @@ static Cmd_Has(const params[])
 
 static Cmd_Reload(const params[])
 {
-    new path[CMD_MAX_PATH];
+    new path[CFG_EDITOR_MAX_PATH];
     if(sscanf(params, "s[128]", path)) {
         print("[cmd] uso: cfg_reload <ruta>");
         return;
     }
 
-    new Config:config = Cmd_ResolvePath(path, false);
+    new Config:config = cfg_ResolvePath(path, false);
     if(config != INVALID_CONFIG) {
         printf("[cmd] %s %s", path, cfg_Reload(config) ? ("releido") : ("no se pudo releer, se conservan los valores anteriores"));
     }
@@ -171,13 +171,13 @@ static Cmd_Reload(const params[])
 
 static Cmd_Close(const params[])
 {
-    new path[CMD_MAX_PATH];
+    new path[CFG_EDITOR_MAX_PATH];
     if(sscanf(params, "s[128]", path)) {
         print("[cmd] uso: cfg_close <ruta>");
         return;
     }
 
-    new Config:config = Cmd_ResolvePath(path, false);
+    new Config:config = cfg_ResolvePath(path, false);
     if(config != INVALID_CONFIG) {
         cfg_Close(config);
         printf("[cmd] %s cerrado", path);
@@ -186,26 +186,26 @@ static Cmd_Close(const params[])
 
 static Cmd_Create(const params[])
 {
-    new path[CMD_MAX_PATH];
+    new path[CFG_EDITOR_MAX_PATH];
     if(sscanf(params, "s[128]", path)) {
         print("[cmd] uso: cfg_create <ruta>");
         return;
     }
 
     // primero sin crear y sin mensajes, para avisar si ya existia
-    if(Cmd_ResolvePath(path, false, true) != INVALID_CONFIG) {
+    if(cfg_ResolvePath(path, false, true) != INVALID_CONFIG) {
         printf("[cmd] %s ya existe", path);
         return;
     }
 
-    if(Cmd_ResolvePath(path, true) != INVALID_CONFIG) {
+    if(cfg_ResolvePath(path, true) != INVALID_CONFIG) {
         printf("[cmd] %s creado", path);
     }
 }
 
 public OnRconCommand(cmd[])
 {
-    new name[16], params[CMD_MAX_PATH + CMD_MAX_FIELD + CMD_MAX_VALUE];
+    new name[16], params[CFG_EDITOR_MAX_PATH + CFG_EDITOR_MAX_FIELD + CFG_EDITOR_MAX_VALUE];
     if(sscanf(cmd, "s[16]S()[448]", name, params)) {
         return 0;
     }
