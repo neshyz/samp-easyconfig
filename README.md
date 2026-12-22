@@ -134,12 +134,48 @@ for(new i, count = cfg_GetArrayLength(config, "puntos"); i < count; i++) {
 
 El editor muestra los arrays como `[...]` y no los edita.
 
+## Callback de recarga
+
+Cada archivo u objeto puede tener un objeto interno opcional, `_EASYCONFIG`, con opciones para easyconfig sobre cómo tratarlo. Por ahora tiene una: `callback`, la función pública (sin parámetros) que se llama cuando se vuelve a leer el archivo.
+
+```json
+{
+    "_EASYCONFIG": {
+        "callback": "LoadServerConfig"
+    },
+    "name": "Mi servidor"
+}
+```
+
+- `cfg_Reload` vuelve a leer el archivo y después llama al callback del archivo y al de cada sub-configuración abierta, en ese orden. Un mismo nombre se llama una sola vez.
+- `cfg_Reload(config, false)` vuelve a leer sin llamar callbacks: lo usa el propio cargador cuando relee su archivo, para no llamarse a sí mismo.
+- Un `cfg_Reload` hecho desde un callback no llama callbacks, así no se recarga en cadena.
+- Si el callback no es una función pública del script, se avisa en consola y se saltea.
+
+| Función | Uso |
+|---|---|
+| `bool:cfg_SetCallback(Config:config, const callback[])` | Escribe el callback (lo crea o lo pisa) y guarda el archivo. Falla si `_EASYCONFIG` existe y no es un objeto. |
+| `bool:cfg_GetCallback(Config:config, output[], size)` | Lee el callback. `false` si no hay (`output` queda vacío). |
+
+Para que el archivo diga siempre a quién llamar sin pisar lo que se cambió a mano:
+
+```pawn
+new callback[CFG_MAX_CALLBACK];
+if(!cfg_GetCallback(config, callback)) {
+    cfg_SetCallback(config, "LoadServerConfig");
+}
+```
+
+`_EASYCONFIG` es un campo más: aparece al recorrer los campos con `cfg_GetFieldCount` / `cfg_GetFieldName` (se puede saltear comparando con `CFG_INTERNAL_FIELD`) y se puede editar desde el editor.
+
+Opciones (antes del include): `CFG_MAX_RELOAD_CALLBACKS`, cuántos callbacks distintos se llaman como máximo en un mismo `cfg_Reload`.
+
 ## Resto de la API
 
 | Función | Uso |
 |---|---|
 | `Config:cfg_File(const filename[])` | Abre la configuración, o la crea vacía si el archivo no existe. Si ya estaba abierta retorna el mismo id. Retorna `INVALID_CONFIG` si el nombre es inválido, si no quedan slots o si el archivo no es un objeto JSON válido. |
-| `bool:cfg_Reload(Config:config)` | Vuelve a leer el archivo (por ejemplo, para un comando de recarga). Si el JSON quedó roto, falla y se conservan los valores anteriores. |
+| `bool:cfg_Reload(Config:config, bool:runCallbacks = true)` | Vuelve a leer el archivo (por ejemplo, para un comando de recarga) y llama a los callbacks de recarga. Si el JSON quedó roto, falla y se conservan los valores anteriores. |
 | `bool:cfg_Close(Config:config)` | Libera la configuración. No hace falta guardar antes. |
 | `bool:cfg_Save(Config:config)` | Escribe el archivo. Los getters y setters ya guardan solos. |
 | `bool:cfg_HasField(Config:config, const field[])` | `true` si el campo existe, de cualquier tipo. |

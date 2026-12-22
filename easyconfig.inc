@@ -61,6 +61,21 @@
 #define CFG_NO_DEFAULT_STRING   "\1;"
 
 
+/*
+    Objeto interno opcional, en un archivo o en cualquier objeto, con opciones para easyconfig sobre como tratarlo:
+        "_EASYCONFIG": { "callback": "LoadServerConfig" }
+    - callback: funcion publica sin parametros que cfg_Reload llama despues de volver a leer el archivo.
+*/
+#define CFG_INTERNAL_FIELD "_EASYCONFIG"
+
+// largo maximo del nombre de una funcion publica, contando el EOS
+#define CFG_MAX_CALLBACK (32)
+
+// cuantos callbacks distintos se llaman como maximo en un mismo cfg_Reload
+#if !defined CFG_MAX_RELOAD_CALLBACKS
+    #define CFG_MAX_RELOAD_CALLBACKS (16)
+#endif
+
 // codigos de error de JSON_Get* (pawn-json)
 #define CFG_JSON_ERR_MISSING    (2)
 #define CFG_JSON_ERR_WRONG_TYPE (3)
@@ -110,8 +125,12 @@ forward bool:cfg_GetNode(Config:config, const field[], &Config:output, bool:crea
 // libera la configuracion de memoria, junto con sus sub-configuraciones. no guarda nada: los cambios ya se guardan al momento.
 forward bool:cfg_Close(Config:config);
 
-// vuelve a leer el archivo (en una sub-configuracion, el archivo entero). si falla, todo queda como estaba.
-forward bool:cfg_Reload(Config:config);
+/*
+    vuelve a leer el archivo (en una sub-configuracion, el archivo entero). si falla, todo queda como estaba.
+    con `runCallbacks` despues llama al callback de "_EASYCONFIG" del archivo y de cada sub-configuracion abierta.
+    un cfg_Reload hecho desde un callback no llama callbacks, asi no se recarga en cadena.
+*/
+forward bool:cfg_Reload(Config:config, bool:runCallbacks = true);
 
 // escribe la configuracion en su archivo (una sub-configuracion se copia antes en sus padres)
 forward bool:cfg_Save(Config:config);
@@ -154,6 +173,11 @@ forward bool:cfg_SetInt(Config:config, const field[], value);
 forward bool:cfg_SetFloat(Config:config, const field[], Float:value);
 forward bool:cfg_SetBool(Config:config, const field[], bool:value);
 forward bool:cfg_SetString(Config:config, const field[], const value[]);
+
+// callback de recarga ("_EASYCONFIG.callback"): la funcion publica sin parametros que cfg_Reload llama.
+// el setter lo escribe (o lo pisa) y guarda el archivo. el getter retorna false si no hay callback.
+forward bool:cfg_SetCallback(Config:config, const callback[]);
+forward bool:cfg_GetCallback(Config:config, output[], const size = sizeof(output));
 
 /*
     Arrays de texto. Para listas que se editan a mano agregando o sacando elementos, sin numerar claves:
@@ -453,7 +477,10 @@ stock bool:cfg_Close(Config:config)
     return true;
 }
 
-stock bool:cfg_Reload(Config:config)
+// true mientras cfg_Reload llama callbacks: un reload desde un callback no vuelve a llamarlos
+static bool:s_RunningCallbacks;
+
+stock bool:cfg_Reload(Config:config, bool:runCallbacks = true)
 {
     if(!cfg_IsValid(config)) {
         return false;
@@ -474,6 +501,12 @@ stock bool:cfg_Reload(Config:config)
 
     if(created) {
         cfg_Save(config);
+    }
+
+    if(runCallbacks && !s_RunningCallbacks) {
+        s_RunningCallbacks = true;
+        cfg_RunCallbacks(config);
+        s_RunningCallbacks = false;
     }
     return true;
 }
@@ -814,4 +847,118 @@ stock bool:cfg_AppendArrayString(Config:config, const field[], const value[], bo
         return false;
     }
     return save ? cfg_Save(config) : true;
+}
+
+
+/*
+    Callback de recarga
+*/
+
+// despues de un reload: llama al callback del archivo y despues al de cada sub-configuracion abierta, sin repetir nombres
+static stock cfg_RunCallbacks(Config:root)
+{
+    new
+        Config:configs[MAX_CONFIG_FILES],
+        count,
+        called[CFG_MAX_RELOAD_CALLBACKS][CFG_MAX_CALLBACK],
+        calledCount,
+        callback[CFG_MAX_CALLBACK],
+        fullName[CFG_MAX_FULL_NAME],
+        bool:repeated
+    ;
+
+    // la lista se arma antes: un callback puede abrir o cerrar configuraciones
+    configs[count++] = root;
+    for(new Config:i; i < Config:MAX_CONFIG_FILES; i++) {
+        if(i != root && s_ConfigData[i][E_CONFIG_VALID] && cfg_GetRoot(i) == root) {
+            configs[count++] = i;
+        }
+    }
+
+    for(new i; i < count; i++) {
+        if(!cfg_GetCallback(configs[i], callback)) {
+            continue;
+        }
+
+        repeated = false;
+        for(new j; j < calledCount; j++) {
+            if(!strcmp(called[j], callback)) {
+                repeated = true;
+                break;
+            }
+        }
+        if(repeated) {
+            continue;
+        }
+
+        cfg_GetFullName(configs[i], fullName);
+        if(funcidx(callback) == -1) {
+            printf("[easyConfig] %s: el callback \"%s\" no es una funcion publica de este script", fullName, callback);
+            continue;
+        }
+
+        if(calledCount == CFG_MAX_RELOAD_CALLBACKS) {
+            printf("[easyConfig] %s: no se llama \"%s\", se alcanzo CFG_MAX_RELOAD_CALLBACKS", fullName, callback);
+            continue;
+        }
+        format(called[calledCount++], CFG_MAX_CALLBACK, "%s", callback);
+
+        CallLocalFunction(callback, "");
+    }
+}
+
+stock bool:cfg_GetCallback(Config:config, output[], const size = sizeof(output))
+{
+    output[0] = EOS;
+
+    new Node:internal, bool:ok;
+    if(!cfg_IsValid(config) || JSON_GetObject(s_ConfigData[config][E_CONFIG_NODE], CFG_INTERNAL_FIELD, internal) != 0) {
+        return false;
+    }
+
+    if(JSON_NodeType(internal) == JSON_NODE_OBJECT) {
+        ok = (JSON_GetString(internal, "callback", output, size) == 0 && output[0] != EOS);
+    }
+    JSON_Cleanup(internal);
+
+    if(!ok) {
+        output[0] = EOS;
+    }
+    return ok;
+}
+
+stock bool:cfg_SetCallback(Config:config, const callback[])
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    // si "_EASYCONFIG" esta abierto como sub-configuracion (por ejemplo, en el editor) se escribe ahi,
+    // porque al guardarse pisaria lo que se escriba en este nodo
+    new Config:internalConfig = cfg_FindByName(CFG_INTERNAL_FIELD, config);
+    if(internalConfig != INVALID_CONFIG) {
+        return cfg_SetString(internalConfig, "callback", callback);
+    }
+
+    new Node:internal, Node:node = s_ConfigData[config][E_CONFIG_NODE];
+    if(JSON_GetObject(node, CFG_INTERNAL_FIELD, internal) != 0) {
+        internal = JSON_Object();
+    }
+    else if(JSON_NodeType(internal) != JSON_NODE_OBJECT) {
+        new fullName[CFG_MAX_FULL_NAME];
+        cfg_GetFullName(config, fullName);
+        printf("[easyConfig] %s: \"" CFG_INTERNAL_FIELD "\" no es un objeto, no se escribe el callback", fullName);
+        JSON_Cleanup(internal);
+        return false;
+    }
+
+    // JSON_SetObject copia el nodo: el temporal se libera aca
+    cfg_JSON_SetString(internal, "callback", callback);
+    new error = JSON_SetObject(node, CFG_INTERNAL_FIELD, internal);
+    JSON_Cleanup(internal);
+
+    if(error != 0) {
+        return false;
+    }
+    return cfg_Save(config);
 }

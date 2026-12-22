@@ -159,6 +159,90 @@ TestArrays()
     fremove("config/" ARRAYS_FILE ".json");
 }
 
+#define CALLBACKS_FILE "easyconfig_test_callbacks"
+
+static s_RootCalls, s_SubCalls, bool:s_NestedReloadOk;
+
+forward Test_OnRootReload();
+public Test_OnRootReload()
+{
+    s_RootCalls++;
+
+    // un reload desde un callback no vuelve a llamar callbacks: si lo hiciera, esto no terminaria
+    new Config:root = cfg_File(CALLBACKS_FILE);
+    s_NestedReloadOk = cfg_Reload(root);
+    return 1;
+}
+
+forward Test_OnSubReload();
+public Test_OnSubReload()
+{
+    s_SubCalls++;
+    return 1;
+}
+
+// callbacks de recarga (cfg_SetCallback, cfg_GetCallback y cfg_Reload)
+TestCallbacks()
+{
+    fremove("config/" CALLBACKS_FILE ".json");
+
+    new Config:root = cfg_File(CALLBACKS_FILE), Config:sub, Config:other, text[CFG_MAX_CALLBACK];
+
+    // sin callback
+    Check(!cfg_GetCallback(root, text) && text[0] == EOS, __line);
+    Check(cfg_Reload(root), __line);
+    Check(s_RootCalls == 0, __line);
+
+    // se escribe en "_EASYCONFIG" y se guarda
+    Check(cfg_SetCallback(root, "Test_OnRootReload"), __line);
+    Check(cfg_GetFieldType(root, CFG_INTERNAL_FIELD) == CFG_TYPE_OBJECT, __line);
+    Check(cfg_GetCallback(root, text) && !strcmp(text, "Test_OnRootReload"), __line);
+
+    // una sub-configuracion con su propio callback, y otra con el mismo que el archivo (no se repite)
+    cfg_GetNode(root, "sub", sub);
+    Check(cfg_SetCallback(sub, "Test_OnSubReload"), __line);
+    cfg_GetNode(root, "otra", other);
+    Check(cfg_SetCallback(other, "Test_OnRootReload"), __line);
+
+    Check(cfg_Reload(root), __line);
+    Check(s_RootCalls == 1 && s_SubCalls == 1, __line);
+    Check(s_NestedReloadOk, __line);
+
+    // el reload de una sub-configuracion recarga el archivo entero: llama a todos
+    Check(cfg_Reload(sub), __line);
+    Check(s_RootCalls == 2 && s_SubCalls == 2, __line);
+
+    // sin runCallbacks no se llama ninguno
+    Check(cfg_Reload(root, false), __line);
+    Check(s_RootCalls == 2 && s_SubCalls == 2, __line);
+
+    // un callback que no es una funcion publica se avisa y se saltea
+    Check(cfg_SetCallback(sub, "NoExiste"), __line);
+    Check(cfg_Reload(root), __line);
+    Check(s_RootCalls == 3 && s_SubCalls == 2, __line);
+
+    // con "_EASYCONFIG" abierto como sub-configuracion se escribe en ella
+    new Config:internal;
+    cfg_GetNode(root, CFG_INTERNAL_FIELD, internal);
+    Check(cfg_SetCallback(root, "Test_OnSubReload"), __line);
+    Check(cfg_GetString(internal, "callback", text) && !strcmp(text, "Test_OnSubReload"), __line);
+    cfg_Reload(root, false);
+    Check(cfg_GetCallback(root, text) && !strcmp(text, "Test_OnSubReload"), __line);
+
+    // "_EASYCONFIG" de otro tipo: no hay callback y el setter falla
+    cfg_Close(internal);
+    cfg_SetInt(root, CFG_INTERNAL_FIELD, 1);
+    Check(!cfg_GetCallback(root, text), __line);
+    Check(!cfg_SetCallback(root, "Test_OnRootReload"), __line);
+
+    // configuracion invalida
+    Check(!cfg_GetCallback(INVALID_CONFIG, text), __line);
+    Check(!cfg_SetCallback(INVALID_CONFIG, "Test_OnRootReload"), __line);
+
+    cfg_Close(root);
+    fremove("config/" CALLBACKS_FILE ".json");
+}
+
 #define NODES_FILE "easyconfig_test_nodes"
 
 // sub-configuraciones (cfg_GetNode)
@@ -313,6 +397,7 @@ RunTests()
     TestNodes();
     TestFields();
     TestArrays();
+    TestCallbacks();
 
     // con las pruebas cerradas no tiene que quedar ningun nodo vivo de mas en pawn-json
     Check(JSON_CountNodes() == nodesBefore, __line);
