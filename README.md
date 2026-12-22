@@ -99,6 +99,41 @@ Los errores se imprimen en consola con el prefijo `[easyConfig]`.
 
 `cfg_GetFloat` también lee enteros (`3` → `3.0`); `cfg_GetInt` no lee decimales (`3.0` es tipo incorrecto).
 
+## Arrays de texto
+
+Para listas que se editan a mano agregando o sacando elementos, sin numerar claves:
+
+```json
+"puntos": ["1.0 2.0 3.0", "4.0 5.0 6.0"]
+```
+
+| Función | Uso |
+|---|---|
+| `cfg_GetArrayLength(Config:config, const field[])` | Cantidad de elementos, o `-1` si el campo no existe o no es un array. |
+| `bool:cfg_GetArrayString(Config:config, const field[], index, output[], size)` | Copia el elemento `index`. `false` si no existe o no es un string (`output` queda vacío). |
+| `bool:cfg_ClearArray(Config:config, const field[], bool:save = true)` | Deja el campo como array vacío: lo crea, lo vacía o pisa otro tipo. |
+| `bool:cfg_AppendArrayString(Config:config, const field[], const value[], bool:save = true)` | Agrega `value` al final. Si el campo no existe crea el array; si es de otro tipo, falla. |
+
+No hay getter con default: para escribir una lista por defecto, se comprueba con `cfg_HasField` y se agregan los elementos con `save` en `false`, guardando una sola vez:
+
+```pawn
+if(!cfg_HasField(config, "puntos")) {
+    cfg_ClearArray(config, "puntos", false); // asi una lista por defecto vacia tambien queda en el archivo
+    for(new i; i < sizeof(defaults); i++) {
+        cfg_AppendArrayString(config, "puntos", defaults[i], false);
+    }
+    cfg_Save(config);
+}
+
+new text[64];
+for(new i, count = cfg_GetArrayLength(config, "puntos"); i < count; i++) {
+    cfg_GetArrayString(config, "puntos", i, text);
+    // ...
+}
+```
+
+El editor muestra los arrays como `[...]` y no los edita.
+
 ## Resto de la API
 
 | Función | Uso |

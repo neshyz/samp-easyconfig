@@ -155,6 +155,20 @@ forward bool:cfg_SetFloat(Config:config, const field[], Float:value);
 forward bool:cfg_SetBool(Config:config, const field[], bool:value);
 forward bool:cfg_SetString(Config:config, const field[], const value[]);
 
+/*
+    Arrays de texto. Para listas que se editan a mano agregando o sacando elementos, sin numerar claves:
+        "puntos": ["1.0 2.0 3.0", "4.0 5.0 6.0"]
+*/
+// cantidad de elementos del array, o -1 si el campo no existe o no es un array
+forward cfg_GetArrayLength(Config:config, const field[]);
+// copia el elemento `index` en `output`. false si no existe o no es un string (`output` queda vacio)
+forward bool:cfg_GetArrayString(Config:config, const field[], index, output[], const size = sizeof(output));
+// deja el campo como un array vacio (lo crea, lo vacia o pisa otro tipo)
+forward bool:cfg_ClearArray(Config:config, const field[], bool:save = true);
+// agrega `value` al final del array; si el campo no existe lo crea. false si el campo es de otro tipo.
+// con `save` en false no guarda el archivo: sirve para agregar varios y llamar a cfg_Save una vez.
+forward bool:cfg_AppendArrayString(Config:config, const field[], const value[], bool:save = true);
+
 
 /*
     Internas
@@ -709,4 +723,95 @@ stock bool:cfg_SetString(Config:config, const field[], const value[])
         return false;
     }
     return cfg_Save(config);
+}
+
+
+// copia el array `field` en un nodo nuevo, que hay que liberar con JSON_Cleanup. false si no existe o no es un array.
+static stock bool:cfg_ExtractArray(Config:config, const field[], &Node:array)
+{
+    if(JSON_GetArray(s_ConfigData[config][E_CONFIG_NODE], field, array) != 0) {
+        return false;
+    }
+
+    if(JSON_NodeType(array) != JSON_NODE_ARRAY) {
+        JSON_Cleanup(array);
+        return false;
+    }
+    return true;
+}
+
+stock cfg_GetArrayLength(Config:config, const field[])
+{
+    new Node:array, length;
+    if(!cfg_IsValid(config) || !cfg_ExtractArray(config, field, array)) {
+        return -1;
+    }
+
+    if(JSON_ArrayLength(array, length) != 0) {
+        length = -1;
+    }
+    JSON_Cleanup(array);
+    return length;
+}
+
+stock bool:cfg_GetArrayString(Config:config, const field[], index, output[], const size = sizeof(output))
+{
+    output[0] = EOS;
+
+    new Node:array, Node:element, length, bool:ok;
+    if(index < 0 || !cfg_IsValid(config) || !cfg_ExtractArray(config, field, array)) {
+        return false;
+    }
+
+    if(JSON_ArrayLength(array, length) == 0 && index < length && JSON_ArrayObject(array, index, element) == 0) {
+        ok = (JSON_NodeType(element) == JSON_NODE_STRING && JSON_GetNodeString(element, output, size) == 0);
+        JSON_Cleanup(element);
+    }
+    JSON_Cleanup(array);
+
+    if(!ok) {
+        output[0] = EOS;
+    }
+    return ok;
+}
+
+stock bool:cfg_ClearArray(Config:config, const field[], bool:save = true)
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    // JSON_SetArray copia el nodo: el temporal se libera aca
+    new Node:array = JSON_Array(), error = JSON_SetArray(s_ConfigData[config][E_CONFIG_NODE], field, array);
+    JSON_Cleanup(array);
+
+    if(error != 0) {
+        return false;
+    }
+    return save ? cfg_Save(config) : true;
+}
+
+stock bool:cfg_AppendArrayString(Config:config, const field[], const value[], bool:save = true)
+{
+    if(!cfg_IsValid(config)) {
+        return false;
+    }
+
+    if(!cfg_HasField(config, field)) {
+        if(!cfg_ClearArray(config, field, false)) {
+            return false;
+        }
+    }
+    else if(cfg_GetFieldType(config, field) != CFG_TYPE_ARRAY) {
+        return false;
+    }
+
+    // JSON_ArrayAppend copia el nodo: el temporal se libera aca
+    new Node:element = JSON_String(value), error = JSON_ArrayAppend(s_ConfigData[config][E_CONFIG_NODE], field, element);
+    JSON_Cleanup(element);
+
+    if(error != 0) {
+        return false;
+    }
+    return save ? cfg_Save(config) : true;
 }

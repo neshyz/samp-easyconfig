@@ -90,6 +90,75 @@ TestFields()
     fremove("config/" FIELDS_FILE ".json");
 }
 
+#define ARRAYS_FILE "easyconfig_test_arrays"
+
+// arrays de texto (cfg_GetArrayLength, cfg_GetArrayString, cfg_ClearArray, cfg_AppendArrayString)
+TestArrays()
+{
+    fremove("config/" ARRAYS_FILE ".json");
+
+    new Config:root = cfg_File(ARRAYS_FILE), Config:sub, text[32];
+
+    // campo inexistente
+    Check(cfg_GetArrayLength(root, "lista") == -1, __line);
+    Check(!cfg_GetArrayString(root, "lista", 0, text) && text[0] == EOS, __line);
+
+    // append crea el array
+    Check(cfg_AppendArrayString(root, "lista", "uno"), __line);
+    Check(cfg_GetFieldType(root, "lista") == CFG_TYPE_ARRAY, __line);
+    Check(cfg_AppendArrayString(root, "lista", "dos", false), __line);
+    Check(cfg_AppendArrayString(root, "lista", "tres", false), __line);
+    Check(cfg_Save(root), __line);
+    Check(cfg_GetArrayLength(root, "lista") == 3, __line);
+    Check(cfg_GetArrayString(root, "lista", 0, text) && !strcmp(text, "uno"), __line);
+    Check(cfg_GetArrayString(root, "lista", 2, text) && !strcmp(text, "tres"), __line);
+
+    // indices fuera de rango
+    Check(!cfg_GetArrayString(root, "lista", 3, text) && text[0] == EOS, __line);
+    Check(!cfg_GetArrayString(root, "lista", -1, text), __line);
+
+    // se guardo en el archivo
+    cfg_Reload(root);
+    Check(cfg_GetArrayLength(root, "lista") == 3, __line);
+
+    // clear deja el array vacio
+    Check(cfg_ClearArray(root, "lista"), __line);
+    Check(cfg_GetArrayLength(root, "lista") == 0, __line);
+
+    // otro tipo: append falla, clear lo pisa
+    cfg_SetInt(root, "numero", 5);
+    Check(cfg_GetArrayLength(root, "numero") == -1, __line);
+    Check(!cfg_AppendArrayString(root, "numero", "x"), __line);
+    Check(cfg_ClearArray(root, "numero"), __line);
+    Check(cfg_GetArrayLength(root, "numero") == 0, __line);
+
+    // elementos que no son strings
+    new File:handle = fopen("config/" ARRAYS_FILE ".json", io_write);
+    fwrite(handle, "{\"mixta\": [\"a\", 1, null]}");
+    fclose(handle);
+    cfg_Reload(root);
+    Check(cfg_GetArrayLength(root, "mixta") == 3, __line);
+    Check(cfg_GetArrayString(root, "mixta", 0, text) && !strcmp(text, "a"), __line);
+    Check(!cfg_GetArrayString(root, "mixta", 1, text) && text[0] == EOS, __line);
+    Check(!cfg_GetArrayString(root, "mixta", 2, text), __line);
+
+    // dentro de una sub-configuracion
+    cfg_GetNode(root, "sub", sub);
+    Check(cfg_AppendArrayString(sub, "puntos", "1.0 2.0 3.0"), __line);
+    cfg_Reload(root);
+    cfg_GetNode(root, "sub", sub);
+    Check(cfg_GetArrayString(sub, "puntos", 0, text) && !strcmp(text, "1.0 2.0 3.0"), __line);
+
+    // configuracion invalida
+    Check(cfg_GetArrayLength(INVALID_CONFIG, "lista") == -1, __line);
+    Check(!cfg_GetArrayString(INVALID_CONFIG, "lista", 0, text), __line);
+    Check(!cfg_ClearArray(INVALID_CONFIG, "lista"), __line);
+    Check(!cfg_AppendArrayString(INVALID_CONFIG, "lista", "x"), __line);
+
+    cfg_Close(root);
+    fremove("config/" ARRAYS_FILE ".json");
+}
+
 #define NODES_FILE "easyconfig_test_nodes"
 
 // sub-configuraciones (cfg_GetNode)
@@ -243,6 +312,7 @@ RunTests()
 
     TestNodes();
     TestFields();
+    TestArrays();
 
     // con las pruebas cerradas no tiene que quedar ningun nodo vivo de mas en pawn-json
     Check(JSON_CountNodes() == nodesBefore, __line);
